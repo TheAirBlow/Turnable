@@ -27,6 +27,7 @@ func main() {
 	root.AddCommand(newServiceCommand())
 	root.AddCommand(newCacheDNSCommand())
 	root.AddCommand(newUpdateCommand())
+	root.AddCommand(newProbeCommand())
 
 	if err := root.Execute(); err != nil {
 		slog.Error(err.Error())
