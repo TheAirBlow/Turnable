@@ -49,7 +49,9 @@ func newProbeCommand() *cobra.Command {
 		Long: "Checks which services are reachable under whitelists.\n\n" +
 			"The file has one service per line: <name> <url1> [url2...]\n" +
 			"Every IPv4 address of every URL host gets a GET request.\n" +
-			"An entry like turn:IP[:port] (default port 3478) checks that a TURN server answers over UDP.",
+			"An entry like turn:IP[:port] (default port 3478) checks that a TURN server answers over UDP.\n" +
+			"An entry like sfu:IP:port checks that an SFU media server answers STUN over UDP.\n" +
+			"Anything after a # is ignored.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return probeMain(args[0], opts)

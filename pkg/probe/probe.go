@@ -137,7 +137,7 @@ func New(timeout time.Duration, parallel int) *Prober {
 	}
 }
 
-// ParseFile reads services from a file with "<name> <url1> [url2...]" lines, where the name may be quoted
+// ParseFile reads services from "<name> <url1> [url2...]" lines, where the name may be quoted and # starts a comment
 func ParseFile(path string) ([]Service, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -149,7 +149,8 @@ func ParseFile(path string) ([]Service, error) {
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for line := 1; scanner.Scan(); line++ {
-		fields, err := shlex.Split(scanner.Text())
+		text, _, _ := strings.Cut(scanner.Text(), "#")
+		fields, err := shlex.Split(text)
 		if err != nil {
 			slog.Warn("skipping malformed line", "line", line, "error", err)
 			continue
@@ -190,10 +191,13 @@ func (p *Prober) probeAll(ctx context.Context, urls []string) []URLResult {
 	return results
 }
 
-// ProbeURL sends a GET request to every IPv4 address of the URL's host
+// ProbeURL probes every IPv4 address of a target's host, with a GET request unless it has a turn: or sfu: prefix
 func (p *Prober) ProbeURL(ctx context.Context, raw string) URLResult {
 	if target, ok := strings.CutPrefix(raw, turnPrefix); ok {
-		return p.probeTURN(ctx, raw, target)
+		return p.probeSTUN(ctx, raw, target, turnDefaultPort, turnRequests)
+	}
+	if target, ok := strings.CutPrefix(raw, sfuPrefix); ok {
+		return p.probeSTUN(ctx, raw, target, "", sfuRequests)
 	}
 
 	res := URLResult{URL: raw}
