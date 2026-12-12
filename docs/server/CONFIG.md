@@ -194,4 +194,4 @@ The format changed without a compatibility layer, old server files and client UR
 - Provider `routes` and `users` are objects keyed by ID instead of arrays. A route's `address` and `port` became `target`, and `local_port` became `port_hint`. Route `encryption` is gone, the server-wide `cloak` replaces it.
 - A user's `allowed_routes` became `routes.allowed`. The user fields `type`, `peers` and `forceturn` are gone. Set the peer count with `turn.peers` on the platform entry.
 - `proto` (server), `mask` (client), `encryption` (platform entry) and `transport` (route) are gone. Every session uses the multipath transport. Packets are authenticated but not encrypted, a cloak is what hides their contents.
-- Client URLs are now `turnable://` followed by a base64 blob, and client JSON uses the structure shown in [client configuration](../client/CONFIG.md).
+- Client URLs are now `turnable://` followed by a base64url blob of a binary config, and client JSON uses the structure shown in [client configuration](../client/CONFIG.md).

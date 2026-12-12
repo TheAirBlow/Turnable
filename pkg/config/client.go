@@ -2,12 +2,10 @@ package config
 
 import (
 	"bytes"
-	"compress/flate"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/rand/v2"
 	"slices"
 	"sort"
@@ -19,7 +17,7 @@ import (
 
 const (
 	urlPrefix      = "turnable://" // Scheme of client config URLs
-	maxURLConfigSz = 1 << 20       // Largest accepted client config after decompression
+	maxURLConfigSz = 1 << 20       // Largest accepted binary client config after decompression
 )
 
 // ClientConfig represents a client config
@@ -81,15 +79,17 @@ func ParseClientConfig(raw []byte) (*ClientConfig, error) {
 
 	if bytes.HasPrefix(raw, []byte(urlPrefix)) {
 		blob := strings.TrimPrefix(string(raw), urlPrefix)
-		compressed, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(blob, "="))
+		data, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(blob, "="))
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse URL: %w", err)
 		}
 
-		raw, err = io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(compressed)), maxURLConfigSz))
+		cfg, err := parseBinary(data)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse URL: %w", err)
 		}
+
+		return cfg, nil
 	}
 
 	var cfg ClientConfig
@@ -111,26 +111,14 @@ func (c ClientConfig) ToJSON(indented bool) ([]byte, error) {
 	return json.Marshal(c)
 }
 
-// ToURL serializes the config to a turnable:// URL holding the compressed JSON
+// ToURL serializes the config to a turnable:// URL holding the binary config
 func (c ClientConfig) ToURL() (string, error) {
-	raw, err := c.ToJSON(false)
+	data, err := c.marshalBinary()
 	if err != nil {
 		return "", err
 	}
 
-	var buf bytes.Buffer
-	w, err := flate.NewWriter(&buf, flate.BestCompression)
-	if err != nil {
-		return "", err
-	}
-	if _, err := w.Write(raw); err != nil {
-		return "", err
-	}
-	if err := w.Close(); err != nil {
-		return "", err
-	}
-
-	return urlPrefix + base64.RawURLEncoding.EncodeToString(buf.Bytes()), nil
+	return urlPrefix + base64.RawURLEncoding.EncodeToString(data), nil
 }
 
 // Validate validates the config

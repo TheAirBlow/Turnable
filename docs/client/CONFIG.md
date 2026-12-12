@@ -49,7 +49,7 @@ The example shows the recommended setup: VK or VK Teams, the `srtp` cloak and 10
 turnable://<base64url blob>
 ```
 
-The blob is the JSON above without indentation, deflate-compressed and encoded as unpadded base64url. Use `./turnable config generate` to get one, or the service's `convert` command to switch between the formats.
+The blob is a binary encoding of the config above, encoded as unpadded base64url. The settings are deflate-compressed after a one-byte format version, and server public keys are appended as raw bytes instead of base64. Use `./turnable config generate` to get one, or the service's `convert` command to switch between the formats.
 
 ## Choosing a Server and Platform
 A config can offer several servers, and every server can offer several platforms (ways of reaching it). The client always picks one on its own, whether run interactively or not, and `--server` narrows it to one server.

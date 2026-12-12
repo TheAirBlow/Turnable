@@ -27,7 +27,7 @@ For most deployments, use TURN mode with:
 A platform authorizes a session with a call and hands out peer connections on its TURN servers. Each peer is one TURN allocation, and every peer carries the same multiplexed session. The transport spreads traffic across them and keeps it in order, so a single platform ratelimit does not cap the tunnel.
 
 <details>
-<summary>TURN mode (`relay`) - tunnel through a Turnable server</summary>
+<summary>TURN mode (<code>relay</code>) - tunnel through a Turnable server</summary>
 
 The client joins a call on the platform, receives TURN credentials, and connects through the platform's TURN servers to the Turnable server's gateway. The server forwards traffic to the configured destination. This is the default connection type and the only one a server can run.
 
@@ -54,7 +54,7 @@ sequenceDiagram
 </details>
 
 <details>
-<summary>Direct mode (`direct`) - tunnel straight to a UDP destination</summary>
+<summary>Direct mode (<code>direct</code>) - tunnel straight to a UDP destination</summary>
 
 The client joins a call and allocates peers on the platform's TURN servers the same way, but connects straight to the destination instead of a Turnable server. No server or user authorization is involved, and only UDP routes are supported. **⚠️ Not recommended and dangerous to use.**
 
@@ -82,6 +82,36 @@ sequenceDiagram
 <summary>SFU mode - not implemented yet</summary>
 
 SFU mode would send the session through the platform's SFU, disguised as a screencast stream. The platform section accepts `"type": "sfu"`, but connecting fails until the mode is implemented. TURN mode is the only working option.
+
+```mermaid
+sequenceDiagram
+    participant App as Source
+    participant TC as Turnable Client
+    participant SFU as SFU (VK)
+    participant TSM as Server - Main Peer
+    participant TSD as Server - Dedicated Peer
+    participant Dest as Destination
+
+    TC->>SFU: Join call, locate server main peer SSRC by username
+    TC->>SFU: SDP response with main peer SSRC + start fake screencast
+    TSM-->>TC: ready ack
+
+    TC->>TSM: auth
+    TSM-->>TC: auth ack + dedicated peer SSRC
+
+    TC->>SFU: SDP response with dedicated peer SSRC
+    TSD->>SFU: SDP response with client peer SSRC
+    Note over TC,TSD: Dedicated tunnel established
+
+    loop Traffic
+        App->>TC: TCP/UDP data
+        TC->>TSD: Relay
+        TSD->>Dest: Forwarded data
+        Dest-->>TSD: TCP/UDP data
+        TSD->>TC: Relay
+        TC-->>App: Forwarded data
+    end
+```
 
 </details>
 
