@@ -197,8 +197,8 @@ func (p *Prober) ProbeURL(ctx context.Context, raw string) URLResult {
 	if target, ok := strings.CutPrefix(raw, turnPrefix); ok {
 		return p.probeSTUN(ctx, raw, target, turnDefaultPort, turnRequests)
 	}
-	if target, ok := strings.CutPrefix(raw, sfuPrefix); ok {
-		return p.probeSTUN(ctx, raw, target, "", sfuRequests)
+	if target, ok := strings.CutPrefix(raw, tcpPrefix); ok {
+		return p.probeTCP(ctx, raw, target)
 	}
 
 	res := URLResult{URL: raw}

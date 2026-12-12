@@ -19,7 +19,7 @@ Turnable is a VPN core that tunnels TCP/UDP traffic through [TURN](https://en.wi
 
 ## Recommended setup
 For most deployments, use TURN mode with:
-- **VK Teams** if you do not want to use a VK account, or **VK** if you already have accounts. Both hand out TURN peers with the same limits.
+- **VK Teams** if you do not want to use a VK account, or **VK** if you already have accounts.
 - **`srtp` cloak** on the server, so peers look like ordinary WebRTC video instead of a custom protocol.
 - **10-20 peers** per session. Set the count with `turn.peers`. VK allows 10 TURN connections per IP on each of its two TURN servers, so 20 is the ceiling, and more peers spread the 200 KB/s per-peer limit further.
 
@@ -134,7 +134,6 @@ Check out the [ci.yml](https://github.com/TheAirBlow/Turnable/blob/main/.github/
 > If something broke after an update, most likely the configuration format has changed.
 
 ## Missing features
-- Built-in WireGuard / SOCKS5 server and client
 - Database user and route management
 - SFU connection type (fake screencast via SFU)
 

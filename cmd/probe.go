@@ -50,7 +50,7 @@ func newProbeCommand() *cobra.Command {
 			"The file lists one service per line as <name> <url1> [url2...].\n" +
 			"Every IPv4 address of each URL host gets a GET request.\n" +
 			"turn:IP[:port] checks that a TURN server answers over UDP, on port 3478 by default.\n" +
-			"sfu:IP:port checks that an SFU media server answers STUN over UDP.\n" +
+			"tcp:IP:port checks that a TCP connection can be established.\n" +
 			"Anything after a # is ignored.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

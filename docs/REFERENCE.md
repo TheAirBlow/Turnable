@@ -68,7 +68,7 @@ It prints each layer's overhead, the largest datagram that fits, and the WireGua
 | `update [--force] [--clean]`         | Updates the binary or removes leftover update files.         |
 | `flags`                              | Lists runtime flags with their type, value and description.  |
 
-`client` accepts a `turnable://` URL, a subscription URL, a JSON file or a file holding a URL. `--server list` and `--platform list` print the available choices. `probe` takes one service per line as `<name> <url...>`, or a `turn:` / `sfu:` UDP check.
+`client` accepts a `turnable://` URL, a subscription URL, a JSON file or a file holding a URL. `--server list` and `--platform list` print the available choices. `probe` takes one service per line as `<name> <url...>`, or a `turn:` UDP check or a `tcp:` connect check.
 
 ## Signaling-Only Platforms
 A platform entry with `signaling_only` set never carries traffic. When another platform cannot finish its own signaling (for example, it needs a call made for this user), the client relays that platform's handshake to the server through a `signaling_only` entry, then connects through the original platform with the server's answer. No platform needs this yet.
