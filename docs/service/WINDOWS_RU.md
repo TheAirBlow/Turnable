@@ -1,22 +1,22 @@
 # Turnable Service на Windows &nbsp;·&nbsp; [🇬🇧 EN](WINDOWS.md)
 ## Установка
-1. Скачайте последний Windows бинарник с [releases](https://github.com/TheAirBlow/Turnable/releases)
-2. Создайте папку для Turnable (например, `C:\Turnable`)
-3. Распакуйте бинарник в эту папку
-4. Откройте Command Prompt или PowerShell в этой папке
+1. Скачай последний Windows бинарник с [releases](https://github.com/TheAirBlow/Turnable/releases)
+2. Создай папку для Turnable (например, `C:\Turnable`)
+3. Распакуй бинарник в эту папку
+4. Открой Command Prompt или PowerShell в этой папке
 
 > [!NOTE]
 > Turnable работает только на Windows 10 и выше.
 
 ## Конфигурация
-Создайте файл конфигурации сервиса (`service.json`) в папке Turnable:
+Создай файл конфигурации сервиса (`service.json`) в папке Turnable:
 ```json
 {
   "listen_addr": "127.0.0.1:9000"
 }
 ```
 
-Unix сокеты не поддерживаются на Windows. Вы должны использовать `listen_addr` с TCP конечной точкой. Для аутентификации и шифрования смотрите [SERVICE.md](SETUP.md).
+Unix сокеты не поддерживаются на Windows. Используй `listen_addr` с TCP конечной точкой. Для аутентификации и шифрования смотри [гайд по настройке сервиса](SETUP_RU.md).
 
 ## Запуск сервиса
 ```cmd
@@ -38,18 +38,18 @@ turnable.exe service server -c C:\Turnable\service.json -p
 ## Запуск как Windows сервис
 Используя NSSM (Non-Sucking Service Manager):
 
-### Шаг 1: Скачайте NSSM
-Скачайте NSSM с [nssm.cc/download](https://nssm.cc/download) и распакуйте его.
+### Шаг 1: Скачай NSSM
+Скачай NSSM с [nssm.cc/download](https://nssm.cc/download) и распакуй его.
 
-### Шаг 2: Установите сервис
-Откройте PowerShell **как администратор** и выполните:
+### Шаг 2: Установи сервис
+Открой PowerShell **как администратор** и выполни:
 ```powershell
 cd C:\path\to\nssm\win64
 .\nssm.exe install Turnable "C:\Turnable\turnable.exe" `
   "service server -c C:\Turnable\service.json -p"
 ```
 
-### Шаг 3: Сконфигурируйте сервис
+### Шаг 3: Сконфигурируй сервис
 ```powershell
 # Установить автоматический перезапуск при ошибке
 .\nssm.exe set Turnable Start SERVICE_AUTO_START
@@ -61,7 +61,7 @@ cd C:\path\to\nssm\win64
 mkdir C:\Turnable\logs -ErrorAction SilentlyContinue
 ```
 
-### Шаг 4: Запустите сервис
+### Шаг 4: Запусти сервис
 ```powershell
 .\nssm.exe start Turnable
 ```
@@ -82,12 +82,12 @@ mkdir C:\Turnable\logs -ErrorAction SilentlyContinue
 ```
 
 ## Конфигурация брандмауэра
-Разрешите Turnable через Windows Firewall:
-1. Перейдите в Control Panel > Windows Defender Firewall > Advanced settings
-2. Нажмите "Inbound Rules" > "New Rule"
-3. Выберите "Port" и выберите TCP
-4. Укажите ваш порт (например, 9000)
-5. Разрешите соединение
+Разреши Turnable через Windows Firewall:
+1. Перейди в Control Panel > Windows Defender Firewall > Advanced settings
+2. Нажми "Inbound Rules" > "New Rule"
+3. Выбери "Port" и выбери TCP
+4. Укажи твой порт (например, 9000)
+5. Разреши соединение
 
 Или через PowerShell (как администратор):
 ```powershell
@@ -109,7 +109,7 @@ turnable.exe service client --address 127.0.0.1:9000 `
 ```
 
 ## Просмотр логов
-Если вы сконфигурировали NSSM для логирования в файл:
+Если ты сконфигурировал NSSM для логирования в файл:
 ```powershell
 Get-Content C:\Turnable\logs\turnable.log -Tail 50 -Wait
 ```
@@ -126,10 +126,10 @@ turnable.exe service client --address 127.0.0.1:9000
 ```
 
 ## Решение проблем
-- **Порт уже используется**: Измените `listen_addr` в `service.json` или найдите конфликтующий процесс с помощью `netstat -ano | findstr :9000`
-- **Сервис не запускается**: Проверьте логи NSSM в сконфигурированной директории логов
-- **Не удается подключиться**: Убедитесь, что сервис запущен с помощью `.\nssm.exe status Turnable` и брандмауэр открыт
-- **Инстанс не запускается**: Проверьте логи инстанса в CLI клиенте
+- **Порт уже используется**: Измени `listen_addr` в `service.json` или найди конфликтующий процесс с помощью `netstat -ano | findstr :9000`
+- **Сервис не запускается**: Проверь логи NSSM в сконфигурированной директории логов
+- **Не удается подключиться**: Убедись, что сервис запущен с помощью `.\nssm.exe status Turnable` и брандмауэр открыт
+- **Инстанс не запускается**: Проверь логи инстанса в CLI клиенте
 
 ## Следующие шаги
 - [Гайд настройки сервиса](SETUP_RU.md)

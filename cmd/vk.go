@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -22,6 +24,7 @@ func newVKCommand() *cobra.Command {
 	cmd.AddCommand(newVKLoginCommand())
 	cmd.AddCommand(newVKAccountsCommand())
 	cmd.AddCommand(newVKDeleteCommand())
+	cmd.AddCommand(newVKReorderCommand())
 	cmd.AddCommand(newVKRefreshCommand())
 	return cmd
 }
@@ -58,7 +61,7 @@ func newVKAccountsCommand() *cobra.Command {
 				return nil
 			}
 
-			for _, acct := range accounts {
+			for i, acct := range accounts {
 				status := "fresh"
 				if acct.Stale(24 * time.Hour) {
 					status = "stale"
@@ -66,8 +69,8 @@ func newVKAccountsCommand() *cobra.Command {
 				if acct.Bad != "" {
 					status = "bad: " + acct.Bad
 				}
-				fmt.Printf("%-16s %-24s last refreshed %-20s %s\n",
-					acct.ID, acct.Name, relativeTime(acct.LastRefresh), status)
+				fmt.Printf("%2d. %-16s %-24s last refreshed %-20s %s\n",
+					i+1, acct.ID, acct.Name, relativeTime(acct.LastRefresh), status)
 			}
 			return nil
 		},
@@ -117,6 +120,55 @@ func newVKDeleteCommand() *cobra.Command {
 			}
 
 			fmt.Printf("Deleted account %s\n", id)
+			return nil
+		},
+	}
+}
+
+// newVKReorderCommand creates the "vk reorder" cobra command
+func newVKReorderCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "reorder [id...]",
+		Short: "Change the order VK accounts are tried in",
+		Long:  "Moves the listed accounts to the front in the given order, the others keep their order after them. Without arguments, asks for the new order by list position.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				if flags.Bool("non_interactive") {
+					return fmt.Errorf("account ids are required in non-interactive mode")
+				}
+
+				accounts, err := vk.ListAccounts()
+				if err != nil {
+					return err
+				}
+				if len(accounts) < 2 {
+					fmt.Println("Nothing to reorder")
+					return nil
+				}
+
+				for i, acct := range accounts {
+					fmt.Printf("  %d. %s  %s\n", i+1, acct.ID, acct.Name)
+				}
+				fmt.Print("New order, list positions separated by spaces or commas: ")
+				line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+				if err != nil && line == "" {
+					return fmt.Errorf("no order given: %w", err)
+				}
+
+				for _, field := range strings.FieldsFunc(line, func(r rune) bool { return r == ',' || r == ' ' }) {
+					n, convErr := strconv.Atoi(field)
+					if convErr != nil || n < 1 || n > len(accounts) {
+						return fmt.Errorf("invalid list position %q", field)
+					}
+					args = append(args, accounts[n-1].ID)
+				}
+			}
+
+			if err := vk.ReorderAccounts(args); err != nil {
+				return err
+			}
+
+			fmt.Println("Accounts reordered")
 			return nil
 		},
 	}

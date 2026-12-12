@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/version"
 )
 
@@ -121,7 +122,7 @@ func assetName() string {
 
 // fetchLatestVersion returns the tag of the latest GitHub release
 func fetchLatestVersion() (string, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: newUpdateTransport()}
 	resp, err := client.Get("https://api.github.com/repos/" + repoSlug + "/releases/latest")
 	if err != nil {
 		return "", err
@@ -145,12 +146,19 @@ func fetchLatestVersion() (string, error) {
 	return release.TagName, nil
 }
 
+// newUpdateTransport returns the transport for release lookups and downloads
+func newUpdateTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:                 common.HTTPProxy,
+		TLSClientConfig:       common.ProxyTLSConfig(),
+		ForceAttemptHTTP2:     true,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+}
+
 // download writes the response body of url to dst
 func download(url string, dst io.Writer) error {
-	client := &http.Client{Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		ResponseHeaderTimeout: 30 * time.Second,
-	}}
+	client := &http.Client{Transport: newUpdateTransport()}
 
 	resp, err := client.Get(url)
 	if err != nil {

@@ -1,11 +1,11 @@
 # Turnable Service на Linux &nbsp;·&nbsp; [🇬🇧 EN](LINUX.md)
 ## Установка из релизов
-1. Скачайте последний Linux бинарник с [releases](https://github.com/TheAirBlow/Turnable/releases)
-2. Сделайте его исполняемым: `chmod +x turnable`
-3. Опционально переместите в PATH: `sudo mv turnable /usr/local/bin/`
+1. Скачай последний Linux бинарник с [releases](https://github.com/TheAirBlow/Turnable/releases)
+2. Сделай его исполняемым: `chmod +x turnable`
+3. Опционально перемести в PATH: `sudo mv turnable /usr/local/bin/`
 
 ## Компиляция из исходного кода
-Если вы предпочитаете компилировать сами:
+Если предпочитаешь компилировать сам:
 ```bash
 go build -o turnable ./cmd
 ```
@@ -18,7 +18,7 @@ sudo cp turnable /opt/turnable/
 ```
 
 ## Конфигурация
-Создайте файл конфигурации сервиса в `/opt/turnable/service.json`:
+Создай файл конфигурации сервиса в `/opt/turnable/service.json`:
 ```json
 {
   "unix_socket": "/run/turnable/turnable.sock",
@@ -26,7 +26,7 @@ sudo cp turnable /opt/turnable/
 }
 ```
 
-Для аутентификации и шифрования смотрите [гайд по установке](SETUP_RU.md).
+Для аутентификации и шифрования смотри [гайд по установке](SETUP_RU.md).
 
 ## Запуск сервиса
 Быстрый запуск:
@@ -42,7 +42,7 @@ sudo /opt/turnable/turnable service server -c /opt/turnable/service.json
 ```
 
 ## Запуск как Systemd сервис
-Создайте `/etc/systemd/system/turnable.service`:
+Создай `/etc/systemd/system/turnable.service`:
 ```ini
 [Unit]
 Description=Turnable Service Mode
@@ -79,12 +79,12 @@ sudo systemctl restart turnable
 ```
 
 ## Права доступа для сокета
-Если используется Unix сокет, убедитесь в правильных правах доступа для CLI клиентов:
+Если используется Unix сокет, убедись в правильных правах доступа для CLI клиентов:
 ```bash
 sudo chmod 660 /run/turnable/turnable.sock
 ```
 
-Для нескольких пользователей рассмотрите создание группы:
+Для нескольких пользователей рассмотри создание группы:
 ```bash
 sudo groupadd -r turnable-clients
 sudo usermod -a -G turnable-clients $USER
@@ -94,7 +94,7 @@ sudo chmod 660 /run/turnable/turnable.sock
 ```
 
 ## Подключение с CLI клиентом
-После запуска сервиса подключитесь с помощью:
+После запуска сервиса подключись с помощью:
 ```bash
 ./turnable service client --unix /run/turnable/turnable.sock
 ```
@@ -108,7 +108,7 @@ sudo chmod 660 /run/turnable/turnable.sock
 ```
 
 ## Конфигурация брандмауэра
-Если используется TCP сокет (`listen_addr`), откройте порт:
+Если используется TCP сокет (`listen_addr`), открой порт:
 ```bash
 sudo ufw allow 9000/tcp
 ```
@@ -128,11 +128,11 @@ sudo journalctl -u turnable -f
 ```
 
 ## Решение проблем
-- **Ошибка доступа к сокету**: Проверьте права доступа к сокету и пользователю с помощью `ls -la /run/turnable/`
-- **Порт уже используется**: Измените `listen_addr` в `service.json` или остановите конфликтующий сервис
-- **Сервис не запускается**: Проверьте логи с помощью `sudo journalctl -u turnable -n 50`
-- **Не удается подключиться к сервису**: Убедитесь, что `unix_socket` или `listen_addr` установлены и сервис работает с помощью `ps aux | grep turnable`
-- **Инстанс не запускается**: Проверьте логи инстанса в CLI клиенте
+- **Ошибка доступа к сокету**: Проверь права доступа к сокету и пользователю с помощью `ls -la /run/turnable/`
+- **Порт уже используется**: Измени `listen_addr` в `service.json` или останови конфликтующий сервис
+- **Сервис не запускается**: Проверь логи с помощью `sudo journalctl -u turnable -n 50`
+- **Не удается подключиться к сервису**: Убедись, что `unix_socket` или `listen_addr` установлены и сервис работает с помощью `ps aux | grep turnable`
+- **Инстанс не запускается**: Проверь логи инстанса в CLI клиенте
 
 ## Следующие шаги
 - [Гайд настройки сервиса](SETUP_RU.md)

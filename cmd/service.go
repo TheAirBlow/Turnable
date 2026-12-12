@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -251,6 +253,96 @@ func loadConfig(input string) (string, error) {
 	return input, nil
 }
 
+// printGroup shows a group, its members and its subscription
+func printGroup(g *pb.GroupInfo) {
+	kind := "group"
+	if g.Type != "" {
+		kind = g.Type + " group"
+	}
+	fmt.Printf("%s %s (%s)\n", kind, g.Id, g.Name)
+	for _, id := range g.InstanceIds {
+		fmt.Printf("  instance %s\n", id)
+	}
+	if g.Subscription != nil {
+		printSubscriptionInfo(g.Subscription)
+	}
+}
+
+// printSubscriptionInfo shows a subscription and what the service knows about it
+func printSubscriptionInfo(sub *pb.SubscriptionInfo) {
+	fmt.Printf("Subscription: %s\n", sub.Url)
+	if sub.Title != "" {
+		fmt.Printf("  Title:    %s\n", sub.Title)
+	}
+	if sub.Filename != "" {
+		fmt.Printf("  Profile:  %s\n", sub.Filename)
+	}
+	used := sub.Upload + sub.Download
+	if sub.Total > 0 {
+		fmt.Printf("  Traffic:  %s of %s used\n", formatBytes(used), formatBytes(sub.Total))
+	} else {
+		fmt.Printf("  Traffic:  %s used, unlimited\n", formatBytes(used))
+	}
+	if sub.Expire > 0 {
+		fmt.Printf("  Expires:  %s\n", time.Unix(sub.Expire, 0).Format("2006-01-02 15:04"))
+	}
+	if sub.SupportUrl != "" {
+		fmt.Printf("  Support:  %s\n", sub.SupportUrl)
+	}
+	if sub.WebPageUrl != "" {
+		fmt.Printf("  Web page: %s\n", sub.WebPageUrl)
+	}
+	if sub.Announce != "" {
+		fmt.Printf("  Notice:   %s\n", sub.Announce)
+	}
+	if sub.UpdateIntervalHours > 0 {
+		fmt.Printf("  Server asks for updates every %d h\n", sub.UpdateIntervalHours)
+	}
+	if sub.Routing != "" {
+		fmt.Printf("  Routing:  %s\n", sub.Routing)
+	}
+	for _, key := range slices.Sorted(maps.Keys(sub.Headers)) {
+		fmt.Printf("  %s: %s\n", key, sub.Headers[key])
+	}
+	if sub.FetchedAt > 0 {
+		fmt.Printf("  Fetched:  %s\n", time.Unix(sub.FetchedAt, 0).Format("2006-01-02 15:04:05"))
+	}
+	if sub.RefreshMinutes > 0 {
+		next := "off"
+		if sub.AutoRefresh {
+			next = "every " + strconv.Itoa(int(sub.RefreshMinutes)) + " min, next " + time.Unix(sub.NextRefresh, 0).Format("15:04:05")
+		}
+		fmt.Printf("  Refresh:  %s\n", next)
+	}
+	if sub.Error != "" {
+		fmt.Printf("  Last refresh failed: %s\n", sub.Error)
+	}
+
+	for i, opt := range sub.Options {
+		name := opt.Name
+		if name == "" {
+			name = "Connection " + strconv.Itoa(i+1)
+		}
+		fmt.Printf("  %d. %s\n", i, name)
+	}
+}
+
+// printVkAccounts shows VK accounts in the order they are tried
+func printVkAccounts(accounts []*pb.VkAccountInfo) {
+	if len(accounts) == 0 {
+		fmt.Println("No VK accounts")
+		return
+	}
+
+	for i, acct := range accounts {
+		status := "ok"
+		if acct.Bad != "" {
+			status = "bad: " + acct.Bad
+		}
+		fmt.Printf("%2d. %-16s %-24s %s\n", i+1, acct.Id, acct.Name, status)
+	}
+}
+
 // serviceClientMain runs the service CLI REPL
 func serviceClientMain(opts *serviceClientOptions) error {
 	if opts.serverAddr != "" && opts.unixSocket != "" {
@@ -316,6 +408,16 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				case service.EventInstanceFailed:
 					ev := event.InstanceEvent
 					fmt.Printf("\n[instance failed: id=%s name=%s]\n", ev.InstanceId, ev.Name)
+				case service.EventGroup:
+					ev := event.Group
+					fmt.Printf("\n[group %s: id=%s name=%s members=%d]\n", ev.EventType, ev.Group.Id, ev.Group.Name, len(ev.Group.InstanceIds))
+				case service.EventVkAccount:
+					ev := event.VkAccount
+					if ev.Account == nil {
+						fmt.Printf("\n[vk accounts: %s]\n", ev.EventType)
+					} else {
+						fmt.Printf("\n[vk account %s: id=%s name=%s %s]\n", ev.EventType, ev.Account.Id, ev.Account.Name, ev.Account.Bad)
+					}
 				case service.EventDisconnected:
 					clientMu.Lock()
 					if client == activeClient {
@@ -397,6 +499,14 @@ func serviceClientMain(opts *serviceClientOptions) error {
 		readline.PcItem("delete-instance", readline.PcItemDynamic(instanceIDs)),
 		readline.PcItem("restart", readline.PcItemDynamic(instanceIDs)),
 		readline.PcItem("update-instance", readline.PcItemDynamic(instanceIDs)),
+		readline.PcItem("fetch-subscription"),
+		readline.PcItem("groups"),
+		readline.PcItem("create-group"),
+		readline.PcItem("update-group"),
+		readline.PcItem("delete-group"),
+		readline.PcItem("refresh-group"),
+		readline.PcItem("vk-accounts"),
+		readline.PcItem("vk-reorder"),
 		readline.PcItem("list-providers"),
 		readline.PcItem("add-provider"),
 		readline.PcItem("get-provider", readline.PcItemDynamic(providerIDs)),
@@ -633,6 +743,10 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				fmt.Printf("Listen:   %s\n", strings.Join(detail.ListenAddrs, ", "))
 			}
 
+			if detail.GroupId != "" {
+				fmt.Printf("Group:    %s\n", detail.GroupId)
+			}
+
 			fmt.Printf("Config:   %s\n", detail.Config)
 		case "start-server":
 			c := getClient()
@@ -689,7 +803,12 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			serverID, parts = extractOption(parts, "server")
 			platformID, parts = extractOption(parts, "platform")
 			retriesStr, parts = extractOption(parts, "retries")
+			optionStr, parts := extractOption(parts, "option")
+			groupID, parts := extractOption(parts, "group")
+			groupName, parts := extractOption(parts, "group-name")
+			refreshStr, parts := extractOption(parts, "refresh")
 			forcePlatform, parts := extractFlag(parts, "force-platform")
+			noRefresh, parts := extractFlag(parts, "no-refresh")
 
 			var retries *int
 			if retriesStr != "" {
@@ -702,7 +821,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			if len(parts) < 3 {
-				fmt.Println("usage: start-client <config_json_or_url|@file> <listen_addr> [instance_id] [name] [autostart] [--server=<id>] [--platform=<id1,id2,@,...>] [--force-platform] [--retries=<n>]")
+				fmt.Println("usage: start-client <config_json_or_url|@file> <listen_addr> [instance_id] [name] [autostart] [--server=<id>] [--platform=<id1,id2,@,...>] [--force-platform] [--retries=<n>] [--option=<n>] [--refresh=<minutes>] [--no-refresh] [--group=<id>] [--group-name=<name>]")
 				continue
 			}
 
@@ -720,13 +839,54 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				continue
 			}
 
-			configStr, err := loadConfig(parts[1])
-			if err != nil {
-				fmt.Println("Failed to load config:", err)
-				continue
+			configStr := ""
+			if parts[1] != "-" {
+				var err error
+				if configStr, err = loadConfig(parts[1]); err != nil {
+					fmt.Println("Failed to load config:", err)
+					continue
+				}
 			}
 
-			id, err := c.StartClient(configStr, splitAddrs(parts[2]), instanceID, name, serverID, platformID, autostart, forcePlatform, retries)
+			req := &pb.StartClientRequest{
+				Config:        configStr,
+				ListenAddrs:   splitAddrs(parts[2]),
+				InstanceId:    instanceID,
+				Name:          name,
+				Autostart:     autostart,
+				ServerId:      serverID,
+				PlatformId:    platformID,
+				ForcePlatform: forcePlatform,
+				GroupId:       groupID,
+				GroupName:     groupName,
+			}
+			if retries != nil {
+				n := int32(*retries)
+				req.Retries = &n
+			}
+			if optionStr != "" {
+				n, err := strconv.Atoi(optionStr)
+				if err != nil {
+					fmt.Println("Invalid --option value:", err)
+					continue
+				}
+				req.SubscriptionOption = int32(n)
+			}
+			if refreshStr != "" {
+				n, err := strconv.Atoi(refreshStr)
+				if err != nil {
+					fmt.Println("Invalid --refresh value:", err)
+					continue
+				}
+				m := int32(n)
+				req.SubscriptionRefreshMinutes = &m
+			}
+			if noRefresh {
+				off := false
+				req.SubscriptionAutoRefresh = &off
+			}
+
+			id, err := c.StartClientRequest(req)
 			if err != nil {
 				fmt.Println("Failed to start client:", err)
 				continue
@@ -785,7 +945,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			if len(parts) < 3 {
-				fmt.Println("usage: update-instance <id> [name=<name>] [autostart=<true/false>] [config=<config|@file>] [listen=<addr,addr>]")
+				fmt.Println("usage: update-instance <id> [name=<name>] [autostart=<true/false>] [config=<config|@file>] [listen=<addr,addr>] [group=<id|none>]")
 				continue
 			}
 
@@ -801,6 +961,177 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			fmt.Println("Updated instance:", parts[1])
+		case "fetch-subscription":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			if len(parts) < 2 {
+				fmt.Println("usage: fetch-subscription <url>")
+				continue
+			}
+
+			sub, err := c.FetchSubscription(parts[1])
+			if err != nil {
+				fmt.Println("Failed to fetch subscription:", err)
+				continue
+			}
+
+			printSubscriptionInfo(sub)
+		case "groups":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			groups, err := c.ListGroups()
+			if err != nil {
+				fmt.Println("Failed to list groups:", err)
+				continue
+			}
+
+			if len(groups) == 0 {
+				fmt.Println("No groups")
+			}
+			for _, g := range groups {
+				printGroup(g)
+			}
+		case "create-group":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			refreshStr, parts := extractOption(parts, "refresh")
+			noRefresh, parts := extractFlag(parts, "no-refresh")
+			if len(parts) < 2 {
+				fmt.Println("usage: create-group <name> [subscription_url] [--refresh=<minutes>] [--no-refresh]")
+				continue
+			}
+
+			req := &pb.CreateGroupRequest{Name: parts[1]}
+			if len(parts) > 2 {
+				req.SubscriptionUrl = parts[2]
+			}
+			if refreshStr != "" {
+				n, err := strconv.Atoi(refreshStr)
+				if err != nil {
+					fmt.Println("Invalid --refresh value:", err)
+					continue
+				}
+				m := int32(n)
+				req.SubscriptionRefreshMinutes = &m
+			}
+			if noRefresh {
+				off := false
+				req.SubscriptionAutoRefresh = &off
+			}
+
+			g, err := c.CreateGroup(req)
+			if err != nil {
+				fmt.Println("Failed to create group:", err)
+				continue
+			}
+
+			printGroup(g)
+		case "update-group":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			if len(parts) < 3 {
+				fmt.Println("usage: update-group <id> [name=<name>] [auto-refresh=<true/false>] [refresh=<minutes>]")
+				continue
+			}
+
+			req, err := parseGroupUpdate(parts[1], parts[2:])
+			if err != nil {
+				fmt.Println("Failed to update group:", err)
+				continue
+			}
+
+			if err := c.UpdateGroup(req); err != nil {
+				fmt.Println("Failed to update group:", err)
+				continue
+			}
+
+			fmt.Println("Updated group:", parts[1])
+		case "delete-group":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			if len(parts) < 2 {
+				fmt.Println("usage: delete-group <id> [instances]")
+				continue
+			}
+
+			if err := c.DeleteGroup(parts[1], len(parts) > 2 && parts[2] == "instances"); err != nil {
+				fmt.Println("Failed to delete group:", err)
+				continue
+			}
+
+			fmt.Println("Deleted group:", parts[1])
+		case "refresh-group":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			if len(parts) < 2 {
+				fmt.Println("usage: refresh-group <id>")
+				continue
+			}
+
+			g, err := c.RefreshGroup(parts[1])
+			if g != nil {
+				printGroup(g)
+			}
+			if err != nil {
+				fmt.Println("Failed to refresh group:", err)
+			}
+		case "vk-accounts":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			accounts, err := c.ListVkAccounts()
+			if err != nil {
+				fmt.Println("Failed to list vk accounts:", err)
+				continue
+			}
+
+			printVkAccounts(accounts)
+		case "vk-reorder":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			if len(parts) < 2 {
+				fmt.Println("usage: vk-reorder <account_id> [account_id...]")
+				continue
+			}
+
+			accounts, err := c.ReorderVkAccounts(parts[1:])
+			if err != nil {
+				fmt.Println("Failed to reorder vk accounts:", err)
+				continue
+			}
+
+			printVkAccounts(accounts)
 		case "validate-server":
 			c := getClient()
 			if c == nil {
@@ -1325,11 +1656,24 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			fmt.Println("  list                                                       list all managed instances")
 			fmt.Println("  get <id>                                                   get full details + config for an instance")
 			fmt.Println("  start-server <config|@file> <provider_uuid> [id] [name] [autostart] [--server=<id>]   start a server instance")
-			fmt.Println("  start-client <config|@file> <listen_addr> [id] [name] [autostart] [--server=<id>] [--platform=<id1,id2,@,...>] [--force-platform] [--retries=<n>]   start a client instance")
+			fmt.Println("  start-client <config|@file> <listen_addr> [id] [name] [autostart] [--server=<id>] [--platform=<id1,id2,@,...>] [--force-platform] [--retries=<n>] [--option=<n>] [--refresh=<minutes>] [--no-refresh] [--group=<id>] [--group-name=<name>]   start a client instance, the config may be a subscription URL (it creates a group) and is left empty (use -) with --group of a subscription group")
 			fmt.Println("  stop <id> [keep]                                           stop and remove an instance, keep leaves it stopped")
 			fmt.Println("  delete-instance <id>                                       stop and remove an instance with its saved state")
 			fmt.Println("  restart <id>                                               restart an instance, also revives stopped and failed ones")
 			fmt.Println("  update-instance <id> [name=] [autostart=] [config=] [listen=]    change an instance, config and listen restart it")
+			fmt.Println()
+			fmt.Println("Subscriptions:")
+			fmt.Println("  fetch-subscription <url>       download a subscription and show what it offers, nothing is started")
+			fmt.Println("Groups:")
+			fmt.Println("  groups                         list groups with their members, there are none by default")
+			fmt.Println("  create-group <name> [subscription_url] [--refresh=<minutes>] [--no-refresh]   create a group, a subscription URL makes it a subscription group")
+			fmt.Println("  update-group <id> [name=] [auto-refresh=] [refresh=]   rename a group or change how its subscription is refreshed")
+			fmt.Println("  delete-group <id> [instances]  delete a group, its instances stay unless instances is given")
+			fmt.Println("  refresh-group <id>             refresh a subscription group now")
+			fmt.Println()
+			fmt.Println("VK Accounts:")
+			fmt.Println("  vk-accounts                       list VK accounts in the order they are tried")
+			fmt.Println("  vk-reorder <id> [id...]           move the listed accounts to the front in that order")
 			fmt.Println()
 			fmt.Println("Provider Management:")
 			fmt.Println("  list-providers                                list all managed providers")
@@ -1509,6 +1853,44 @@ func parseInstanceUpdate(id string, args []string) (*pb.UpdateInstanceRequest, e
 			req.Config = &cfg
 		case "listen":
 			req.ListenAddrs = splitAddrs(v)
+		case "group":
+			if v == "none" {
+				v = ""
+			}
+			req.GroupId = &v
+		default:
+			return nil, fmt.Errorf("unknown option %q", k)
+		}
+	}
+
+	return req, nil
+}
+
+// parseGroupUpdate builds a group update from key=value arguments
+func parseGroupUpdate(id string, args []string) (*pb.UpdateGroupRequest, error) {
+	opts, err := splitOptions(args)
+	if err != nil {
+		return nil, err
+	}
+
+	req := &pb.UpdateGroupRequest{GroupId: id}
+	for k, v := range opts {
+		switch k {
+		case "name":
+			req.Name = &v
+		case "auto-refresh":
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid auto-refresh %q", v)
+			}
+			req.SubscriptionAutoRefresh = &b
+		case "refresh":
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid refresh %q", v)
+			}
+			m := int32(n)
+			req.SubscriptionRefreshMinutes = &m
 		default:
 			return nil, fmt.Errorf("unknown option %q", k)
 		}

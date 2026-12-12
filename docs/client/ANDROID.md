@@ -60,7 +60,7 @@ If you have a configuration URL, store it in a text file:
 echo "your_config_url_here" > wireguard.url
 # ... or use a text editor
 nano wireguard.url
-# ... past the config URL, then press Ctrl+S to save and Ctrl+X to exit
+# ... paste the config URL, then press Ctrl+S to save and Ctrl+X to exit
 ```
 
 Then start the client:

@@ -29,6 +29,8 @@ type Instance struct {
 	platformID    string                 // Platform spec: comma separated IDs tried in order, "@" for the rest by priority (clients only)
 	forcePlatform bool                   // Stay on platformID when its retries run out, clients only
 	retries       *int                   // Overrides fallback.retries when set, clients only
+	groupID       string                 // Group the instance belongs to, empty for none, guarded by metaMu
+	link          *subscriptionLink      // Connection of its group's subscription the client follows, nil when it has none
 	server        *engine.TurnableServer // Server instance, nil for clients
 	client        *engine.TurnableClient // Client instance, nil for servers
 	status        atomic.Int32           // Current status
@@ -45,17 +47,19 @@ type Instance struct {
 
 // instanceSpec holds everything needed to build an instance
 type instanceSpec struct {
-	id            string   // Instance ID
-	name          string   // Display name
-	config        string   // Raw config
-	autostart     bool     // Start with the service
-	providerUUID  string   // Provider UUID, servers only
-	listenAddrs   []string // Listen addresses, clients only
-	serverID      string   // Server ID in access rules, or the server a client connects to
-	platformID    string   // Platform spec: comma separated IDs tried in order, "@" for the rest by priority, clients only
-	forcePlatform bool     // Never switch away from platformID once its retries run out, clients only
-	retries       *int     // Overrides every platform's fallback.retries, nil to leave it alone, clients only
-	server        bool     // Whether this is a server instance
+	id            string            // Instance ID
+	name          string            // Display name
+	config        string            // Raw config
+	autostart     bool              // Start with the service
+	providerUUID  string            // Provider UUID, servers only
+	listenAddrs   []string          // Listen addresses, clients only
+	serverID      string            // Server ID in access rules, or the server a client connects to
+	platformID    string            // Platform spec: comma separated IDs tried in order, "@" for the rest by priority, clients only
+	forcePlatform bool              // Never switch away from platformID once its retries run out, clients only
+	retries       *int              // Overrides every platform's fallback.retries, nil to leave it alone, clients only
+	groupID       string            // Group the instance belongs to, empty for none
+	link          *subscriptionLink // Connection of its group's subscription the client follows, nil when it has none
+	server        bool              // Whether this is a server instance
 }
 
 // meta returns the display name and autostart flag
@@ -70,6 +74,26 @@ func (i *Instance) setMeta(name string, autostart bool) {
 	i.metaMu.Lock()
 	defer i.metaMu.Unlock()
 	i.name, i.autostart = name, autostart
+}
+
+// group returns the ID of the group the instance belongs to
+func (i *Instance) group() string {
+	i.metaMu.RLock()
+	defer i.metaMu.RUnlock()
+	return i.groupID
+}
+
+// setGroup moves the instance to a group, empty for none
+func (i *Instance) setGroup(id string) {
+	i.metaMu.Lock()
+	defer i.metaMu.Unlock()
+	i.groupID = id
+}
+
+// leaveGroup removes the instance from its group, it keeps the config it runs
+func (i *Instance) leaveGroup() {
+	i.setGroup("")
+	i.link = nil
 }
 
 // rawConfig returns the raw config
@@ -100,6 +124,8 @@ func (i *Instance) spec() instanceSpec {
 		platformID:    i.platformID,
 		forcePlatform: i.forcePlatform,
 		retries:       i.retries,
+		groupID:       i.group(),
+		link:          i.link,
 		server:        i.server != nil,
 	}
 }
@@ -231,6 +257,7 @@ func (i *Instance) Info() *pb.InstanceInfo {
 		Status:    pb.InstanceStatus(i.status.Load()),
 		Autostart: autostart,
 		Type:      i.Type(),
+		GroupId:   i.group(),
 	}
 
 	return info

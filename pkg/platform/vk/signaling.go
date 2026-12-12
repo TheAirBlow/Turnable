@@ -72,7 +72,9 @@ func (V *Handler) Connect() error {
 	defer cancel()
 
 	wsDialer := &websocket.Dialer{
+		Proxy:            common.HTTPProxy,
 		NetDialContext:   common.ResolverDialContext(),
+		TLSClientConfig:  common.ProxyTLSConfig(),
 		HandshakeTimeout: 45 * time.Second,
 	}
 	conn, _, err := wsDialer.DialContext(ctx, endpoint, header)

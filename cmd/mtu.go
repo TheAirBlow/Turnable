@@ -9,11 +9,14 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/engine"
+	"github.com/theairblow/turnable/pkg/subscription"
 )
 
 // newConfigMTUCommand creates the config mtu cobra command
 func newConfigMTUCommand() *cobra.Command {
-	return &cobra.Command{
+	var option string
+
+	cmd := &cobra.Command{
 		Use:   "mtu [client_config] <base_mtu>",
 		Short: "Print the MTU left for tunneled traffic",
 		Long: "Prints each layer's overhead, the largest datagram a UDP route carries and the WireGuard MTU to use. " +
@@ -40,8 +43,11 @@ func newConfigMTUCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if isSubscriptionURL(raw) {
-				if raw, err = resolveSubscription(string(raw)); err != nil {
+			if subscription.IsURL(raw) {
+				if raw, err = resolveSubscription(string(raw), option); err != nil {
+					if errors.Is(err, errSubscriptionListed) {
+						return nil
+					}
 					return err
 				}
 			}
@@ -61,6 +67,9 @@ func newConfigMTUCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	cmd.Flags().StringVarP(&option, "option", "o", "", "connection of a subscription as a list position or a name, list prints them all")
+	return cmd
 }
 
 // printMTU prints each report's breakdown and the worst case across them

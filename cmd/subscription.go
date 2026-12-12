@@ -2,148 +2,21 @@ package main
 
 import (
 	"bufio"
-	"encoding/base64"
+	"context"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/theairblow/turnable/pkg/common"
-	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/flags"
-	"github.com/theairblow/turnable/pkg/version"
+	"github.com/theairblow/turnable/pkg/subscription"
 )
 
-const subscriptionMaxBody = 4 << 20 // upper bound for a subscription response
-
-// subscription is a fetched subscription with its metadata headers
-type subscription struct {
-	Title      string
-	Announce   string
-	SupportURL string
-	WebPage    string
-	Used       int64 // bytes uploaded and downloaded
-	Total      int64 // byte quota, 0 means unlimited
-	Expire     int64 // unix expiry, 0 means never
-	Options    []subscriptionOption
-}
-
-// subscriptionOption is one connection offered by a subscription
-type subscriptionOption struct {
-	Name string
-	URL  string
-}
-
-// isSubscriptionURL reports whether raw is a single HTTP or HTTPS URL
-func isSubscriptionURL(raw []byte) bool {
-	s := strings.TrimSpace(string(raw))
-	if strings.ContainsAny(s, "\r\n") {
-		return false
-	}
-
-	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
-}
-
-// fetchSubscription downloads and parses a subscription
-func fetchSubscription(rawURL string) (*subscription, error) {
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("invalid subscription URL: %w", err)
-	}
-	// The panel serves turnable:// links only to user agents it recognizes as Turnable apps
-	req.Header.Set("User-Agent", "Turnable-Android/"+version.String()+" (cli)")
-
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch subscription: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to fetch subscription: %s", resp.Status)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, subscriptionMaxBody))
-	if err != nil {
-		return nil, fmt.Errorf("failed to read subscription: %w", err)
-	}
-
-	sub := &subscription{
-		Title:      decodeHeader(resp.Header.Get("Profile-Title")),
-		Announce:   decodeHeader(resp.Header.Get("Announce")),
-		SupportURL: resp.Header.Get("Support-Url"),
-		WebPage:    resp.Header.Get("Profile-Web-Page-Url"),
-	}
-	parseUserInfo(sub, resp.Header.Get("Subscription-Userinfo"))
-
-	text := strings.TrimSpace(string(body))
-	if !strings.Contains(text, "://") {
-		if dec, err := base64.StdEncoding.DecodeString(text); err == nil {
-			text = string(dec)
-		}
-	}
-
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "turnable://") {
-			continue
-		}
-
-		name := ""
-		if cfg, err := config.ParseClientConfig([]byte(line)); err == nil {
-			name = cfg.Name
-		}
-		sub.Options = append(sub.Options, subscriptionOption{Name: name, URL: line})
-	}
-
-	if len(sub.Options) == 0 {
-		return nil, fmt.Errorf("subscription has no turnable:// connections")
-	}
-
-	return sub, nil
-}
-
-// decodeHeader decodes a "base64:"-prefixed header value
-func decodeHeader(v string) string {
-	if enc, ok := strings.CutPrefix(v, "base64:"); ok {
-		if dec, err := base64.StdEncoding.DecodeString(enc); err == nil {
-			return string(dec)
-		}
-	}
-
-	return v
-}
-
-// parseUserInfo reads a "upload=1; download=2; total=3; expire=4" Subscription-Userinfo header
-func parseUserInfo(sub *subscription, v string) {
-	for _, part := range strings.Split(v, ";") {
-		key, val, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if !ok {
-			continue
-		}
-
-		n, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64)
-		if err != nil {
-			continue
-		}
-
-		switch strings.TrimSpace(key) {
-		case "upload", "download":
-			sub.Used += n
-		case "total":
-			sub.Total = n
-		case "expire":
-			sub.Expire = n
-		}
-	}
-}
-
 // printSubscription shows the subscription details and numbered options
-func printSubscription(sub *subscription) {
+func printSubscription(sub *subscription.Subscription) {
 	title := sub.Title
 	if common.IsNullOrWhiteSpace(title) {
 		title = "Subscription"
@@ -151,18 +24,21 @@ func printSubscription(sub *subscription) {
 
 	fmt.Printf("%s\n", title)
 	if sub.Total > 0 {
-		fmt.Printf("  Traffic:  %s of %s used\n", formatBytes(sub.Used), formatBytes(sub.Total))
+		fmt.Printf("  Traffic:  %s of %s used\n", formatBytes(sub.Used()), formatBytes(sub.Total))
 	} else {
-		fmt.Printf("  Traffic:  %s used, unlimited\n", formatBytes(sub.Used))
+		fmt.Printf("  Traffic:  %s used, unlimited\n", formatBytes(sub.Used()))
 	}
 	if sub.Expire > 0 {
 		fmt.Printf("  Expires:  %s\n", time.Unix(sub.Expire, 0).Format("2006-01-02 15:04"))
 	}
+	if sub.Filename != "" {
+		fmt.Printf("  Profile:  %s\n", sub.Filename)
+	}
 	if sub.SupportURL != "" {
 		fmt.Printf("  Support:  %s\n", sub.SupportURL)
 	}
-	if sub.WebPage != "" {
-		fmt.Printf("  Web page: %s\n", sub.WebPage)
+	if sub.WebPageURL != "" {
+		fmt.Printf("  Web page: %s\n", sub.WebPageURL)
 	}
 	if sub.Announce != "" {
 		fmt.Printf("  Notice:   %s\n", sub.Announce)
@@ -204,7 +80,7 @@ func optionRange(n int) string {
 }
 
 // chooseSubscriptionOption prompts until the user picks a connection, returning its URL
-func chooseSubscriptionOption(sub *subscription) (string, error) {
+func chooseSubscriptionOption(sub *subscription.Subscription) (string, error) {
 	in := bufio.NewReader(os.Stdin)
 	for {
 		fmt.Printf("\nSelect a connection %s: ", optionRange(len(sub.Options)))
@@ -222,24 +98,51 @@ func chooseSubscriptionOption(sub *subscription) (string, error) {
 	}
 }
 
-// resolveSubscription fetches the subscription at rawURL and returns the chosen turnable:// URL
-func resolveSubscription(rawURL string) ([]byte, error) {
-	if flags.Bool("non_interactive") {
-		return nil, fmt.Errorf("subscriptions require interactive mode")
+// errSubscriptionListed is returned after "-o list" printed a subscription's connections
+var errSubscriptionListed = errors.New("subscription listed")
+
+// pickSubscriptionOption returns the connection a -o value names, a list position starting at 1 or an exact name
+func pickSubscriptionOption(sub *subscription.Subscription, option string) (string, error) {
+	if n, err := strconv.Atoi(option); err == nil {
+		if n < 1 || n > len(sub.Options) {
+			return "", fmt.Errorf("option %d does not exist, the subscription has %d connections", n, len(sub.Options))
+		}
+		return sub.Options[n-1].URL, nil
 	}
 
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return nil, fmt.Errorf("invalid subscription URL: %w", err)
+	for _, opt := range sub.Options {
+		if opt.Name == option {
+			return opt.URL, nil
+		}
+	}
+	return "", fmt.Errorf("no connection named %q, use -o list to see them", option)
+}
+
+// resolveSubscription fetches the subscription at rawURL and returns the chosen turnable:// URL.
+// An option is a list position or a name, "list" prints the connections and returns errSubscriptionListed,
+// and an empty option asks interactively.
+func resolveSubscription(rawURL, option string) ([]byte, error) {
+	if option == "" && flags.Bool("non_interactive") {
+		return nil, fmt.Errorf("subscriptions need -o <number|name> in non-interactive mode, -o list shows the connections")
 	}
 
-	sub, err := fetchSubscription(u.String())
+	sub, err := subscription.Fetch(context.Background(), rawURL, subscription.ModeCLI)
 	if err != nil {
 		return nil, err
 	}
 
-	printSubscription(sub)
-	chosen, err := chooseSubscriptionOption(sub)
+	if option == "list" {
+		printSubscription(sub)
+		return nil, errSubscriptionListed
+	}
+
+	var chosen string
+	if option != "" {
+		chosen, err = pickSubscriptionOption(sub, option)
+	} else {
+		printSubscription(sub)
+		chosen, err = chooseSubscriptionOption(sub)
+	}
 	if err != nil {
 		return nil, err
 	}

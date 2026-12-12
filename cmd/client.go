@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/theairblow/turnable/pkg/engine"
 	"github.com/theairblow/turnable/pkg/flags"
 	"github.com/theairblow/turnable/pkg/platform/vk"
+	"github.com/theairblow/turnable/pkg/subscription"
 )
 
 // clientOptions holds CLI flags for the client subcommand
@@ -28,6 +30,7 @@ type clientOptions struct {
 	platform      string   // platform spec for config.ClientConfig.PlatformSpec, or list to print them all
 	forcePlatform bool     // never switch away from the picked platform once its retries run out
 	retries       *int     // overrides every platform's fallback.retries, nil to leave it alone
+	option        string   // subscription connection to use, a list position or a name, or list to print them
 	noInteractive bool     // disable interactive prompts
 	verbose       bool     // enable debug logging
 }
@@ -40,7 +43,7 @@ func newClientCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "client [config]",
 		Short: "Run as a client",
-		Long:  "Runs as a client. The config is a turnable:// URL, a subscription URL, a .json file or a file holding a URL, config.json by default. Subscription URLs need interactive mode.",
+		Long:  "Runs as a client. The config is a turnable:// URL, a subscription URL, a .json file or a file holding a URL, config.json by default. Pick a subscription's connection with -o, or interactively when it is omitted.",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
@@ -59,6 +62,7 @@ func newClientCommand() *cobra.Command {
 	cmd.Flags().StringVarP(&opts.platform, "platform", "p", "", "platforms to try in order, comma separated. @ stands for the rest, list prints them all")
 	cmd.Flags().BoolVar(&opts.forcePlatform, "force-platform", false, "stay on this platform when its retries run out")
 	cmd.Flags().IntVarP(&retries, "retries", "r", 0, "override fallback.retries, -1 retries forever")
+	cmd.Flags().StringVarP(&opts.option, "option", "o", "", "connection of a subscription as a list position or a name, list prints them all")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "V", false, "log debug output")
 	cmd.Flags().BoolVarP(&opts.noInteractive, "no-interactive", "i", false, "disable prompts")
 
@@ -121,8 +125,11 @@ func clientMain(opts *clientOptions) error {
 		return err
 	}
 
-	if isSubscriptionURL(raw) {
-		if raw, err = resolveSubscription(string(raw)); err != nil {
+	if subscription.IsURL(raw) {
+		if raw, err = resolveSubscription(string(raw), opts.option); err != nil {
+			if errors.Is(err, errSubscriptionListed) {
+				return nil
+			}
 			return err
 		}
 	}

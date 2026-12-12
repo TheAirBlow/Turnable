@@ -4,7 +4,7 @@ The VKontakte platform module (for a no-account alternative see [VK Teams](VKTEA
 ## Platform Specifications
 | Feature                         | Value             | Notes                                                            |
 |---------------------------------|-------------------|------------------------------------------------------------------|
-| **Max TURN connections per IP** | 10                | Limits concurrent peer connections from same IP address          |
+| **Max TURN connections per IP** | 10                | Limits concurrent peer connections from the same IP address      |
 | **TURN bandwidth limit**        | 200 KB/s per peer | Outbound rate limit per peer connection in TURN mode             |
 | **Per-IP rate limiting**        | Yes               | TURN server limits are enforced per IP address, not account      |
 | **Shared TURN limits**          | No                | You can use 20 peers since VK provides 2 TURN servers by default |
@@ -25,7 +25,7 @@ It opens `https://login.vk.ru/blank` in your browser and walks you through copyi
 3. Find the cookie named `p` and copy its value.
 4. Paste it into the terminal when prompted and press Enter.
 
-Turnable stores the pasted `p` cookie as the account's session. Only paste this into Turnable's own prompt, never into a page or another program — it is your VK session.
+Turnable stores the pasted `p` cookie as the account's session. Only paste this into Turnable's own prompt, never into a page or another program - it is your VK session.
 
 Once accepted, the account is saved locally and `turnable platform vk login` prints the account's name.
 
@@ -33,6 +33,7 @@ Once accepted, the account is saved locally and `turnable platform vk login` pri
 ```bash
 ./turnable platform vk accounts    # list logged in accounts
 ./turnable platform vk delete <id> # remove one
+./turnable platform vk reorder     # change the order accounts are tried in
 ./turnable platform vk refresh     # renew every account's session now, instead of waiting on the background job
 ```
 
@@ -40,7 +41,7 @@ Accounts are stored in `vk.json` inside the data directory (see [data_path](../R
 
 Every long-running command (`server`, `client`, `service server`) keeps every logged in account's session alive in the background for as long as the process runs, renewing it about once a day. A one-shot command like `platform vk login` does not need this, since it only renews the account it just added.
 
-Accounts are tried in the order they were logged in. If one fails, Turnable moves on to the next. A failure that no retry can fix, such as a dead `p` cookie, marks the account as bad: it is skipped from then on and shown as `bad` in `accounts`. Temporary failures (network errors, captchas) only skip it for that attempt. `platform vk refresh` retries bad accounts and clears the mark if their cookie works again, and logging the account in again does the same.
+Accounts are tried in the order shown by `accounts`, which starts as the order they were logged in. `platform vk reorder <id>...` moves the listed accounts to the front in that order and leaves the others after them, and without arguments it asks for the new order by list position. Logging in again as an account that is already stored replaces it in place, so it keeps its position. The order is read on every authorization, so a change applies to the next call a client sets up. If one fails, Turnable moves on to the next. A failure that no retry can fix, such as a dead `p` cookie, marks the account as bad: it is skipped from then on and shown as `bad` in `accounts`. Temporary failures (network errors, captchas) only skip it for that attempt. `platform vk refresh` retries bad accounts and clears the mark if their cookie works again, and logging the account in again does the same.
 
 ## 3. Platform entry
 Accounts live on each client, so a platform entry never names one. The module starts its own call with the account, so no call link or call ID is needed. A platform entry with `"platform": "vk"` keeps its VK options in a `vk` section:
@@ -63,5 +64,21 @@ See [Runtime Flags](../REFERENCE.md#runtime-flags) for how these are set, throug
 
 | Flag               | Type   | Description                                                                                                                                                       |
 |--------------------|--------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `vk.proxy`         | string | Proxy URL for all VK HTTP traffic. TLS certificate verification is disabled while it is set.                                                                     |
 | `vk.managed_mode`  | bool   | Service mode only. Skips the interactive login prompt entirely and expects accounts to be pushed in over the service socket's `AddVkAccount` request, by whatever process manages auth for that deployment. `turnable platform vk login` refuses to run while this is set. |
+
+VK HTTP traffic goes through the [http_proxy](../REFERENCE.md#runtime-flags) flag when it is set.
+
+## Service mode
+A service client manages accounts over the socket. `AddVkAccount` pushes a session cookie, `ListVkAccounts` returns the accounts in the order they are tried without their cookies, and `ReorderVkAccounts` changes the order. In the service CLI these are `vk-accounts` and `vk-reorder <id>...`.
+
+Every connected client also gets a `VkAccountEvent` the moment the stored accounts change, so a panel does not have to poll:
+
+| Event | When |
+|-------|------|
+| `ADDED` | An account was logged in |
+| `MARKED_BAD` | An account became unusable. `account.bad` says why, and the panel should ask the user to log in again |
+| `RESTORED` | A bad account works again, after a refresh or a new login |
+| `DELETED` | An account was removed |
+| `REORDERED` | The order changed, fetch the list again |
+
+The Go client delivers them as `EventVkAccount`. Events cover every change the service process makes: authorizing a call, the background refresh and the requests above. A separate `turnable platform vk` command edits the same `vk.json` and takes effect on the next authorization, but it is not announced.

@@ -24,6 +24,7 @@ import (
 	"github.com/theairblow/turnable/pkg/flags"
 	"github.com/theairblow/turnable/pkg/platform/vk"
 	pb "github.com/theairblow/turnable/pkg/service/proto"
+	"github.com/theairblow/turnable/pkg/subscription"
 )
 
 // Server manages Turnable server or client instances and exposes management via a custom protocol
@@ -33,6 +34,7 @@ type Server struct {
 
 	instances map[string]*Instance        // instances by ID
 	providers map[string]*ManagedProvider // providers by UUID
+	groups    map[string]*Group           // groups by ID
 
 	log   *slog.Logger     // logger
 	relay *LogRelayHandler // forwards logs to subscribed clients
@@ -53,8 +55,9 @@ type Server struct {
 
 	throttle *throttle // blocks hosts that keep failing the handshake
 
-	stopCh chan struct{}  // closed when the service stops
-	bgWG   sync.WaitGroup // background goroutines
+	stopCh   chan struct{}        // closed when the service stops
+	vkEvents chan vk.AccountEvent // changes to the VK accounts waiting to be broadcast
+	bgWG     sync.WaitGroup       // background goroutines
 }
 
 // ManagedProvider represents a provider with metadata
@@ -71,18 +74,22 @@ const eventSendTimeout = 5 * time.Second
 // providersDir is the persist subdirectory holding provider records
 const providersDir = "providers"
 
+// groupsDir is the persist subdirectory holding group records
+const groupsDir = "groups"
+
 // usageDir is the persist subdirectory holding usage not yet collected by a panel
 const usageDir = "usage"
 
 const (
-	maxConnections      = 256              // service client connections accepted at once
-	usageSaveInterval   = 30 * time.Second // how often uncollected usage is written to disk
-	retryMinDelay       = 2 * time.Second  // first delay before restarting a failed autostart instance
-	retryMaxDelay       = 60 * time.Second // upper bound of the restart delay
-	persistDirMode      = 0o700            // persist directory permissions
-	persistSubdir       = "service"        // service state directory inside the data directory
-	persistFileMode     = 0o600            // persisted file permissions, records can hold keys and tokens
-	addVKAccountTimeout = 30 * time.Second // how long AddVkAccount waits on VK before failing
+	maxConnections             = 256              // service client connections accepted at once
+	usageSaveInterval          = 30 * time.Second // how often uncollected usage is written to disk
+	retryMinDelay              = 2 * time.Second  // first delay before restarting a failed autostart instance
+	retryMaxDelay              = 60 * time.Second // upper bound of the restart delay
+	persistDirMode             = 0o700            // persist directory permissions
+	persistSubdir              = "service"        // service state directory inside the data directory
+	persistFileMode            = 0o600            // persisted file permissions, records can hold keys and tokens
+	addVKAccountTimeout        = 30 * time.Second // how long AddVkAccount waits on VK before failing
+	subscriptionRequestTimeout = time.Minute      // how long a request waits on a subscription before failing
 )
 
 // persistUsageRecord is the on-disk representation of uncollected usage
@@ -109,18 +116,20 @@ func (mp *ManagedProvider) CurrentConfig() string {
 
 // persistRecord is the on-disk representation of a persisted instance
 type persistRecord struct {
-	ID            string   `json:"id"`                       // Instance ID
-	Name          string   `json:"name"`                     // Display name
-	Type          string   `json:"type"`                     // Instance type
-	Config        string   `json:"config"`                   // Instance config
-	ListenAddrs   []string `json:"listen_addrs,omitempty"`   // Listen addresses
-	Autostart     bool     `json:"autostart"`                // Start with the service
-	ProviderUUID  string   `json:"provider_uuid,omitempty"`  // UUID of the provider used
-	ServerID      string   `json:"server_id,omitempty"`      // Server ID in user access rules, or server to connect to
-	PlatformID    string   `json:"platform_id,omitempty"`    // Platform entry to connect through, clients only
-	ForcePlatform bool     `json:"force_platform,omitempty"` // Never switch away from PlatformID once its retries run out, clients only
-	Retries       *int     `json:"retries,omitempty"`        // Overrides every platform's fallback.retries, clients only
-	Stopped       bool     `json:"stopped,omitempty"`        // Stopped by an operator, stays stopped on boot
+	ID            string       `json:"id"`                          // Instance ID
+	Name          string       `json:"name"`                        // Display name
+	Type          string       `json:"type"`                        // Instance type
+	Config        string       `json:"config"`                      // Instance config
+	ListenAddrs   []string     `json:"listen_addrs,omitempty"`      // Listen addresses
+	Autostart     bool         `json:"autostart"`                   // Start with the service
+	ProviderUUID  string       `json:"provider_uuid,omitempty"`     // UUID of the provider used
+	ServerID      string       `json:"server_id,omitempty"`         // Server ID in user access rules, or server to connect to
+	PlatformID    string       `json:"platform_id,omitempty"`       // Platform entry to connect through, clients only
+	ForcePlatform bool         `json:"force_platform,omitempty"`    // Never switch away from PlatformID once its retries run out, clients only
+	Retries       *int         `json:"retries,omitempty"`           // Overrides every platform's fallback.retries, clients only
+	GroupID       string       `json:"group_id,omitempty"`          // Group the instance belongs to
+	Link          *persistLink `json:"subscription_link,omitempty"` // Connection of its group's subscription the client follows
+	Stopped       bool         `json:"stopped,omitempty"`           // Stopped by an operator, stays stopped on boot
 }
 
 // NewServer creates a new Server instance
@@ -171,6 +180,7 @@ func NewServer(cfg *config.ServiceConfig) (*Server, error) {
 	return &Server{
 		instances:  make(map[string]*Instance),
 		providers:  make(map[string]*ManagedProvider),
+		groups:     make(map[string]*Group),
 		log:        slog.Default(),
 		relay:      relay,
 		keyPair:    kp,
@@ -178,6 +188,7 @@ func NewServer(cfg *config.ServiceConfig) (*Server, error) {
 		cfg:        *cfg,
 		persistDir: persistDir,
 		conns:      make(map[*clientConn]struct{}),
+		vkEvents:   make(chan vk.AccountEvent, 64),
 		throttle:   newThrottle(),
 	}, nil
 }
@@ -230,11 +241,19 @@ func (s *Server) Start() error {
 
 	if s.persistDir != "" {
 		s.loadPersistedProviders()
+		s.loadPersistedGroups()
 		s.loadPersistedInstances()
 
 		s.bgWG.Add(1)
 		go s.usageLoop(s.stopCh)
 	}
+
+	s.bgWG.Add(1)
+	go s.subscriptionLoop(s.stopCh)
+
+	s.bgWG.Add(1)
+	go s.forwardVkAccountEvents(s.stopCh)
+	vk.SetAccountObserver(s.queueVkAccountEvent)
 
 	success = true
 	return nil
@@ -288,6 +307,7 @@ func (s *Server) Stop() error {
 	}
 
 	close(s.stopCh)
+	vk.SetAccountObserver(nil)
 
 	s.listenersMu.Lock()
 	for _, ln := range s.listeners {
@@ -312,6 +332,7 @@ func (s *Server) Stop() error {
 	instances, provs := s.instances, s.providers
 	s.instances = make(map[string]*Instance)
 	s.providers = make(map[string]*ManagedProvider)
+	s.groups = make(map[string]*Group)
 	s.mu.Unlock()
 
 	for _, inst := range instances {
@@ -447,6 +468,8 @@ func (s *Server) buildInstance(sp instanceSpec) (*Instance, error) {
 		platformID:    sp.platformID,
 		forcePlatform: sp.forcePlatform,
 		retries:       sp.retries,
+		groupID:       sp.groupID,
+		link:          sp.link,
 	}
 
 	if !sp.server {
@@ -506,29 +529,113 @@ func (s *Server) startServer(req *pb.StartServerRequest, providerUUID string) (s
 	return id, s.addInstance(inst, true)
 }
 
-// startClient creates and starts a Turnable client instance
-func (s *Server) startClient(req *pb.StartClientRequest) (string, error) {
+// restoredMember is the group state of a persisted client instance
+type restoredMember struct {
+	groupID string            // Group the instance belongs to
+	link    *subscriptionLink // Connection it follows, nil when its group is plain
+}
+
+// startClient creates and starts a Turnable client instance, restored carries the group state of a persisted one
+func (s *Server) startClient(req *pb.StartClientRequest, restored *restoredMember) (string, error) {
 	id, err := resolveInstanceID(req.InstanceId)
 	if err != nil {
 		return "", err
 	}
 
-	inst, err := s.buildInstance(instanceSpec{
+	ctx, cancel := context.WithTimeout(context.Background(), subscriptionRequestTimeout)
+	defer cancel()
+
+	cfg, g, link, created, err := s.clientGroup(ctx, req, restored)
+	if err != nil {
+		return "", err
+	}
+
+	sp := instanceSpec{
 		id:            id,
 		name:          resolveInstanceName(req.Name),
-		config:        req.Config,
+		config:        cfg,
 		autostart:     req.Autostart,
 		listenAddrs:   req.ListenAddrs,
 		serverID:      req.ServerId,
 		platformID:    req.PlatformId,
 		forcePlatform: req.ForcePlatform,
 		retries:       retriesPtr(req.Retries),
-	})
+		link:          link,
+	}
+	if g != nil {
+		sp.groupID = g.ID
+	}
+
+	inst, err := s.buildInstance(sp)
+	if err == nil {
+		err = s.addInstance(inst, true)
+	}
 	if err != nil {
+		if created {
+			_ = s.deleteGroup(g.ID, false)
+		}
 		return "", err
 	}
 
-	return id, s.addInstance(inst, true)
+	switch {
+	case created:
+	case g != nil && restored == nil:
+		s.emitGroupEvent(g, pb.GroupEventType_GROUP_EVENT_TYPE_UPDATED)
+	}
+	return id, nil
+}
+
+// clientGroup works out the config and group of a new client.
+// A subscription URL creates a subscription group, group_id joins an existing one, and created reports the former.
+func (s *Server) clientGroup(ctx context.Context, req *pb.StartClientRequest, restored *restoredMember) (cfg string, g *Group, link *subscriptionLink, created bool, err error) {
+	cfg = req.Config
+
+	switch {
+	case restored != nil:
+		if restored.groupID != "" {
+			if g, err = s.getGroup(restored.groupID); err != nil {
+				s.log.Warn("persist: group of an instance is gone, it runs without one", "id", req.InstanceId, "group", restored.groupID)
+				return cfg, nil, nil, false, nil
+			}
+		}
+		if g != nil && g.src != nil {
+			link = restored.link
+		}
+	case req.GroupId != "":
+		if g, err = s.getGroup(req.GroupId); err != nil {
+			return "", nil, nil, false, err
+		}
+
+		switch {
+		case subscription.IsURL([]byte(cfg)):
+			return "", nil, nil, false, errors.New("a subscription URL creates its own group, leave group_id empty")
+		case g.src != nil && strings.TrimSpace(cfg) != "":
+			return "", nil, nil, false, errors.New("a subscription group supplies the config, leave config empty")
+		case g.src != nil:
+			idx := int(req.SubscriptionOption)
+			opt, err := g.src.option(idx)
+			if err != nil {
+				return "", nil, nil, false, err
+			}
+			cfg, link = opt.URL, newLink(idx, opt)
+		case strings.TrimSpace(cfg) == "":
+			return "", nil, nil, false, errors.New("config is required")
+		}
+	case subscription.IsURL([]byte(cfg)):
+		idx := int(req.SubscriptionOption)
+		if g, err = s.createGroup(ctx, req.GroupName, cfg, req.SubscriptionAutoRefresh, req.SubscriptionRefreshMinutes); err != nil {
+			return "", nil, nil, false, err
+		}
+
+		opt, err := g.src.option(idx)
+		if err != nil {
+			_ = s.deleteGroup(g.ID, false)
+			return "", nil, nil, false, err
+		}
+		cfg, link, created = opt.URL, newLink(idx, opt), true
+	}
+
+	return cfg, g, link, created, nil
 }
 
 // addInstance registers and saves an instance, then starts it in the background if start is set
@@ -723,7 +830,7 @@ func (s *Server) restartInstance(id string) error {
 }
 
 // updateInstance applies an UpdateInstanceRequest
-func (s *Server) updateInstance(req *pb.UpdateInstanceRequest) error {
+func (s *Server) updateInstance(req *pb.UpdateInstanceRequest) (err error) {
 	s.mu.RLock()
 	inst, ok := s.instances[req.InstanceId]
 	s.mu.RUnlock()
@@ -739,6 +846,29 @@ func (s *Server) updateInstance(req *pb.UpdateInstanceRequest) error {
 		return errors.New("name cannot be empty")
 	}
 
+	if req.Config != nil && subscription.IsURL([]byte(*req.Config)) {
+		return errors.New("a subscription URL cannot replace a config, start a client from it instead")
+	}
+
+	if req.GroupId != nil {
+		if inst.server != nil {
+			return errors.New("only client instances can join a group")
+		}
+		if *req.GroupId != "" {
+			g, err := s.getGroup(*req.GroupId)
+			if err != nil {
+				return err
+			}
+			if g.src != nil {
+				return errors.New("a subscription group takes instances by being started into it")
+			}
+		}
+	}
+
+	// An instance follows its subscription only while it runs the config and group it was given
+	leaves := inst.link != nil && (req.Config != nil || req.GroupId != nil)
+	oldGroup := inst.group()
+
 	mutate := func(sp *instanceSpec) {
 		if req.Name != nil {
 			sp.name = resolveInstanceName(*req.Name)
@@ -752,10 +882,31 @@ func (s *Server) updateInstance(req *pb.UpdateInstanceRequest) error {
 		if len(req.ListenAddrs) > 0 {
 			sp.listenAddrs = req.ListenAddrs
 		}
+		if leaves {
+			sp.groupID, sp.link = "", nil
+		}
+		if req.GroupId != nil {
+			sp.groupID = *req.GroupId
+		}
 	}
 
+	newGroup := oldGroup
+	if leaves {
+		newGroup = ""
+	}
+	if req.GroupId != nil {
+		newGroup = *req.GroupId
+	}
+	defer func() {
+		if err == nil && newGroup != oldGroup {
+			s.emitGroupUpdated(oldGroup)
+			s.emitGroupUpdated(newGroup)
+		}
+	}()
+
 	if req.Config != nil || len(req.ListenAddrs) > 0 {
-		return s.replaceInstance(req.InstanceId, inst, inst.attempt.Load(), mutate, false)
+		// No expected instance: that guard is for the restart retry, a user edit must also apply to a stopped one
+		return s.replaceInstance(req.InstanceId, nil, inst.attempt.Load(), mutate, false)
 	}
 
 	s.opMu.Lock()
@@ -764,6 +915,10 @@ func (s *Server) updateInstance(req *pb.UpdateInstanceRequest) error {
 	sp := inst.spec()
 	mutate(&sp)
 	inst.setMeta(sp.name, sp.autostart)
+	inst.setGroup(sp.groupID)
+	if leaves {
+		inst.link = nil
+	}
 
 	var persistErr error
 	if s.persistDir != "" {
@@ -828,6 +983,9 @@ func (s *Server) stopInstance(id string, keep bool) error {
 	}
 
 	s.emitEvent(inst, pb.InstanceEventType_INSTANCE_EVENT_TYPE_STOPPED)
+	if !keep {
+		s.emitGroupUpdated(inst.group())
+	}
 	return err
 }
 
@@ -859,9 +1017,11 @@ func (s *Server) getInstance(id string) *pb.GetInstanceResponse {
 	}
 
 	return &pb.GetInstanceResponse{
-		Info:        inst.Info(),
-		Config:      inst.rawConfig(),
-		ListenAddrs: inst.listenAddrs,
+		Info:               inst.Info(),
+		Config:             inst.rawConfig(),
+		ListenAddrs:        inst.listenAddrs,
+		GroupId:            inst.group(),
+		SubscriptionOption: int32(inst.link.index()),
 	}
 }
 
@@ -890,6 +1050,8 @@ func (s *Server) savePersisted(inst *Instance) error {
 		PlatformID:    inst.platformID,
 		ForcePlatform: inst.forcePlatform,
 		Retries:       inst.retries,
+		GroupID:       inst.group(),
+		Link:          inst.link.persisted(),
 		Type:          "client",
 		Stopped:       inst.GetStatus() == pb.InstanceStatus_INSTANCE_STATUS_STOPPED,
 	}
@@ -1059,6 +1221,74 @@ func (s *Server) loadPersistedProviders() {
 	}
 }
 
+// saveGroup writes a group record to the persist directory
+func (s *Server) saveGroup(g *Group) error {
+	if s.persistDir == "" {
+		return nil
+	}
+
+	rec := persistGroup{ID: g.ID, Name: g.groupName(), Type: g.groupType()}
+	if g.src != nil {
+		rec.Subscription = g.src.persisted()
+	}
+
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal group record: %w", err)
+	}
+
+	return common.WriteFileAtomic(filepath.Join(s.persistDir, groupsDir, g.ID+".json"), data, persistFileMode)
+}
+
+// deletePersistedGroup removes a persisted group record from disk
+func (s *Server) deletePersistedGroup(id string) {
+	if s.persistDir == "" {
+		return
+	}
+
+	path := filepath.Join(s.persistDir, groupsDir, id+".json")
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		s.log.Warn("persist: failed to remove group record", "path", path, "error", err)
+	}
+}
+
+// loadPersistedGroups reads all group records from the persist dir and restores them
+func (s *Server) loadPersistedGroups() {
+	dir := filepath.Join(s.persistDir, groupsDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			s.log.Warn("persist: failed to read groups dir", "dir", dir, "error", err)
+		}
+		return
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+
+		path := filepath.Join(dir, entry.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			s.log.Warn("persist: failed to read group record", "path", path, "error", err)
+			continue
+		}
+
+		var rec persistGroup
+		if err := json.Unmarshal(data, &rec); err != nil || rec.ID == "" {
+			s.log.Warn("persist: failed to parse group record", "path", path, "error", err)
+			continue
+		}
+
+		g := &Group{ID: rec.ID, name: rec.Name, src: restoreSource(rec.Subscription)}
+		s.mu.Lock()
+		s.groups[g.ID] = g
+		s.mu.Unlock()
+		s.log.Info("persist: restored group", "id", g.ID, "name", rec.Name)
+	}
+}
+
 // loadPersistedInstances reads all records from the persist dir and restores them
 func (s *Server) loadPersistedInstances() {
 	entries, err := os.ReadDir(s.persistDir)
@@ -1115,7 +1345,7 @@ func (s *Server) loadPersistedInstances() {
 				PlatformId:    rec.PlatformID,
 				ForcePlatform: rec.ForcePlatform,
 				Retries:       retriesInt32(rec.Retries),
-			})
+			}, &restoredMember{groupID: rec.GroupID, link: restoreLink(rec.Link)})
 		}
 
 		if err != nil {
@@ -1144,6 +1374,8 @@ func (s *Server) loadStopped(rec persistRecord) error {
 		platformID:    rec.PlatformID,
 		forcePlatform: rec.ForcePlatform,
 		retries:       rec.Retries,
+		groupID:       rec.GroupID,
+		link:          restoreLink(rec.Link),
 		server:        rec.Type == "server",
 	})
 	if err != nil {
@@ -1292,14 +1524,19 @@ func (c *clientConn) sendLog(rec *pb.LogRecord) {
 
 // sendInstanceEvent queues an event, waiting briefly for space so state changes are not lost
 func (c *clientConn) sendInstanceEvent(event *pb.InstanceEvent) {
+	c.sendEvent(&pb.Response{Payload: &pb.Response_InstanceEvent{InstanceEvent: event}})
+}
+
+// sendEvent queues a pushed response, waiting briefly for space so state changes are not lost
+func (c *clientConn) sendEvent(resp *pb.Response) {
 	timer := time.NewTimer(eventSendTimeout)
 	defer timer.Stop()
 
 	select {
-	case c.writeCh <- &pb.Response{Payload: &pb.Response_InstanceEvent{InstanceEvent: event}}:
+	case c.writeCh <- resp:
 	case <-c.done:
 	case <-timer.C:
-		c.svc.log.Warn("disconnecting slow client", "remote", c.remote, "id", event.InstanceId)
+		c.svc.log.Warn("disconnecting slow client", "remote", c.remote)
 		_ = c.raw.Close()
 	}
 }
@@ -1328,7 +1565,7 @@ func (c *clientConn) dispatch(req *pb.Request) (*pb.Response, error) {
 
 		return &pb.Response{Payload: &pb.Response_StartServer{StartServer: resp}}, nil
 	case *pb.Request_StartClient:
-		id, err := c.svc.startClient(p.StartClient)
+		id, err := c.svc.startClient(p.StartClient, nil)
 		resp := &pb.StartClientResponse{InstanceId: id}
 		if err != nil {
 			c.svc.log.Warn("failed to start client instance", "remote", c.remote, "error", err)
@@ -1406,6 +1643,87 @@ func (c *clientConn) dispatch(req *pb.Request) (*pb.Response, error) {
 		}
 
 		return &pb.Response{Payload: &pb.Response_AddVkAccount{AddVkAccount: resp}}, nil
+	case *pb.Request_FetchSubscription:
+		resp := &pb.FetchSubscriptionResponse{}
+		ctx, cancel := context.WithTimeout(context.Background(), subscriptionRequestTimeout)
+		sub, err := fetchSubscription(ctx, p.FetchSubscription.Url)
+		cancel()
+		if err != nil {
+			c.svc.log.Warn("failed to fetch subscription", "remote", c.remote, "error", err)
+			resp.Error = err.Error()
+		} else {
+			resp.Subscription = subscriptionInfoProto(sub.Info, optionNames(sub))
+		}
+
+		return &pb.Response{Payload: &pb.Response_FetchSubscription{FetchSubscription: resp}}, nil
+	case *pb.Request_RefreshGroup:
+		resp := &pb.RefreshGroupResponse{}
+		g, err := c.svc.getGroup(p.RefreshGroup.GroupId)
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), subscriptionRequestTimeout)
+			err = c.svc.refreshGroup(ctx, g)
+			cancel()
+			resp.Group = c.svc.groupProto(g)
+		}
+		if err != nil {
+			c.svc.log.Warn("failed to refresh group", "remote", c.remote, "group", p.RefreshGroup.GroupId, "error", err)
+			resp.Error = err.Error()
+		} else {
+			c.svc.log.Info("refreshed group", "remote", c.remote, "group", p.RefreshGroup.GroupId)
+		}
+
+		return &pb.Response{Payload: &pb.Response_RefreshGroup{RefreshGroup: resp}}, nil
+	case *pb.Request_CreateGroup:
+		resp := &pb.CreateGroupResponse{}
+		ctx, cancel := context.WithTimeout(context.Background(), subscriptionRequestTimeout)
+		g, err := c.svc.createGroup(ctx, p.CreateGroup.Name, p.CreateGroup.SubscriptionUrl, p.CreateGroup.SubscriptionAutoRefresh, p.CreateGroup.SubscriptionRefreshMinutes)
+		cancel()
+		if err != nil {
+			c.svc.log.Warn("failed to create group", "remote", c.remote, "error", err)
+			resp.Error = err.Error()
+		} else {
+			resp.Group = c.svc.groupProto(g)
+			c.svc.log.Info("created group", "remote", c.remote, "group", g.ID)
+		}
+
+		return &pb.Response{Payload: &pb.Response_CreateGroup{CreateGroup: resp}}, nil
+	case *pb.Request_ListGroups:
+		return &pb.Response{Payload: &pb.Response_ListGroups{ListGroups: &pb.ListGroupsResponse{Groups: c.svc.listGroups()}}}, nil
+	case *pb.Request_UpdateGroup:
+		resp := &pb.UpdateGroupResponse{}
+		if err := c.svc.updateGroup(p.UpdateGroup); err != nil {
+			c.svc.log.Warn("failed to update group", "remote", c.remote, "group", p.UpdateGroup.GroupId, "error", err)
+			resp.Error = err.Error()
+		} else {
+			c.svc.log.Info("updated group", "remote", c.remote, "group", p.UpdateGroup.GroupId)
+		}
+
+		return &pb.Response{Payload: &pb.Response_UpdateGroup{UpdateGroup: resp}}, nil
+	case *pb.Request_DeleteGroup:
+		resp := &pb.DeleteGroupResponse{}
+		if err := c.svc.deleteGroup(p.DeleteGroup.GroupId, p.DeleteGroup.DeleteInstances); err != nil {
+			c.svc.log.Warn("failed to delete group", "remote", c.remote, "group", p.DeleteGroup.GroupId, "error", err)
+			resp.Error = err.Error()
+		} else {
+			c.svc.log.Info("deleted group", "remote", c.remote, "group", p.DeleteGroup.GroupId)
+		}
+
+		return &pb.Response{Payload: &pb.Response_DeleteGroup{DeleteGroup: resp}}, nil
+	case *pb.Request_ListVkAccounts:
+		resp := &pb.ListVkAccountsResponse{}
+		resp.Accounts, resp.Error = vkAccountInfos()
+		return &pb.Response{Payload: &pb.Response_ListVkAccounts{ListVkAccounts: resp}}, nil
+	case *pb.Request_ReorderVkAccounts:
+		resp := &pb.ReorderVkAccountsResponse{}
+		if err := vk.ReorderAccounts(p.ReorderVkAccounts.AccountIds); err != nil {
+			c.svc.log.Warn("failed to reorder vk accounts", "remote", c.remote, "error", err)
+			resp.Error = err.Error()
+		} else {
+			c.svc.log.Info("reordered vk accounts", "remote", c.remote)
+			resp.Accounts, resp.Error = vkAccountInfos()
+		}
+
+		return &pb.Response{Payload: &pb.Response_ReorderVkAccounts{ReorderVkAccounts: resp}}, nil
 	case *pb.Request_ListInstances:
 		c.svc.log.Debug("listed instances", "remote", c.remote)
 		return &pb.Response{Payload: &pb.Response_ListInstances{ListInstances: &pb.ListInstancesResponse{

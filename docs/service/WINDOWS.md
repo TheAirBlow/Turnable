@@ -16,7 +16,7 @@ Create your service configuration file (`service.json`) in the Turnable folder:
 }
 ```
 
-Unix sockets are not supported on Windows. You must use `listen_addr` with a TCP endpoint. For authentication and encryption, see [SERVICE.md](SETUP.md).
+Unix sockets are not supported on Windows. You must use `listen_addr` with a TCP endpoint. For authentication and encryption, see the [service setup guide](SETUP.md).
 
 ## Running the Service
 ```cmd

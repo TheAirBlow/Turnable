@@ -5,7 +5,7 @@ Turnable is a VPN core that tunnels TCP/UDP traffic through [TURN](https://en.wi
 > We recommend using [Frostbite](https://github.com/TheAirBlow/Frostbite) for managing the server.
 
 ## Features
-1. Future-proof modular architecture
+1. Modular architecture
 2. Full support for both TCP and UDP sockets
 3. Tunneling through multiple peer connections to bypass ratelimits
 4. Multiplexing to allow establishing multiple route connections
@@ -123,9 +123,10 @@ go build -o turnable ./cmd
 Check out the [ci.yml](https://github.com/TheAirBlow/Turnable/blob/main/.github/workflows/ci.yml) workflow for cross-compilation.
 
 ## Setup
-**Quick start:** Follow the [client](docs/client/SETUP.md), [server](docs/server/SETUP.md) or [service](docs/service/SETUP.md) setup guide. \
-**Android:** Use [Turnable App](https://github.com/TheAirBlow/TurnableApp), the official Android client, and follow the [Android setup guide](docs/client/ANDROID.md). \
-**Configuration:** Detailed reference for [client](docs/client/CONFIG.md) and [server](docs/server/CONFIG.md) config schemas.
+- Quick start: follow the [client](docs/client/SETUP.md), [server](docs/server/SETUP.md) or [service](docs/service/SETUP.md) setup guide.
+- Android: use [Turnable App](https://github.com/TheAirBlow/TurnableApp), the official Android client, and follow the [Android setup guide](docs/client/ANDROID.md).
+- Subscriptions: how [subscriptions](docs/SUBSCRIPTIONS.md) work in the client and service mode, and how a control panel should serve them.
+- Configuration: detailed reference for the [client](docs/client/CONFIG.md) and [server](docs/server/CONFIG.md) config schemas.
 
 > [!NOTE]
 > If something broke after an update, most likely the configuration format has changed.

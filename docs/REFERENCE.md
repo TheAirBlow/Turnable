@@ -68,13 +68,13 @@ It prints each layer's overhead, the largest datagram that fits, and the WireGua
 | `update [--force] [--clean]`         | Updates the binary or removes leftover update files.         |
 | `flags`                              | Lists runtime flags with their type, value and description.  |
 
-`client` accepts a `turnable://` URL, a subscription URL, a JSON file or a file holding a URL. `--server list` and `--platform list` print the available choices. `probe` takes one service per line as `<name> <url...>`, or a `turn:` UDP check or a `tcp:` connect check.
+`client` accepts a `turnable://` URL, a [subscription](SUBSCRIPTIONS.md) URL, a JSON file or a file holding a URL. `--server list` and `--platform list` print the available choices. `probe` takes one service per line as `<name> <url...>`, or a `turn:` UDP check or a `tcp:` connect check.
 
 ## Signaling-Only Platforms
 A platform entry with `signaling_only` set never carries traffic. When another platform cannot finish its own signaling (for example, it needs a call made for this user), the client relays that platform's handshake to the server through a `signaling_only` entry, then connects through the original platform with the server's answer. No platform needs this yet.
 
 ## Config Updates
-After connecting, a relay client sends the server a hash of its server entry and routes. If the hash differs from what the server would generate for that user, the server replies with the updated entry, and sends another whenever the user's config changes while they are connected (the server checks every 15 seconds). The client swaps it into its in-memory config and uses it from the next reconnect or platform switch. In service mode the instance's stored config is overwritten too, in the form it was given (`turnable://` URL or JSON), so it stays current even when the subscription URL is unreachable. The set of routes never changes this way, and servers without this feature are simply not synced.
+After connecting, a relay client sends the server a hash of its server entry and routes. If the hash differs from what the server would generate for that user, the server replies with the updated entry, and sends another whenever the user's config changes while they are connected (the server checks every 15 seconds). The client swaps it into its in-memory config and uses it from the next reconnect or platform switch. In service mode the instance's stored config is overwritten too, in the form it was given (`turnable://` URL or JSON), so it stays current even when the [subscription](SUBSCRIPTIONS.md) URL is unreachable. The set of routes never changes this way, and servers without this feature are simply not synced.
 
 ## Runtime Flags
 Runtime flags are strongly typed switches read by name (e.g. `vk.managed_mode`), independent of the JSON config. They can come from three places, lowest priority first:
@@ -90,5 +90,10 @@ Runtime flags are strongly typed switches read by name (e.g. `vk.managed_mode`),
 | `quit_after_auth` | bool | Exit with code 0 as soon as platform authorization succeeds.                |
 | `link_mtu`        | int  | MTU of the network path to TURN servers and gateways (default `1500`).      |
 | `data_path`       | string | Directory for the DNS cache, service state and VK accounts. |
+| `http_proxy`      | string | Proxy for every HTTP(S) request the project makes: VK and VK Teams requests, subscriptions, update checks and the connectivity check. Schemes `http`, `https`, `socks5` and `socks5h`, for example `socks5://user:pass@127.0.0.1:1080`. The proxy from the environment (`HTTPS_PROXY`, `ALL_PROXY`) is used while it is empty. TURN and tunnel traffic never goes through it, and `probe` talks to servers directly. |
+| `http_proxy_insecure` | bool | Skip TLS certificate verification while `http_proxy` is set, for a proxy that intercepts TLS. Off by default. |
+
+> [!NOTE]
+> `http_proxy` replaces `vk.proxy`. It no longer turns off TLS verification by itself, set `http_proxy_insecure` for that.
 
 Platform-specific flags are listed in the [VK guide](platforms/VK.md#runtime-flags). The [VK Teams guide](platforms/VKTEAMS.md) has none.

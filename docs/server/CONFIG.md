@@ -179,7 +179,7 @@ Overrides are [JSON merge patches](https://datatracker.ietf.org/doc/html/rfc7396
 > [!WARNING]
 > User UUIDs are used for authentication. Treat them like passwords and never share them publicly.
 
-For reference on layers, cloaks, socket types and MTU, see [REFERENCE.md](../REFERENCE.md).
+For reference on layers, cloaks, socket types and MTU, see the [Turnable reference](../REFERENCE.md).
 
 ## Generating Keys
 To generate a new key pair for authentication and the key exchange:

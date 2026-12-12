@@ -46,7 +46,7 @@ var (
 
 // WaitForConnectivity blocks until an HTTP request to a known-reachable host succeeds or ctx is done
 func WaitForConnectivity(ctx context.Context) (wasOffline bool, err error) {
-	client := &http.Client{Timeout: pingTimeout}
+	client := &http.Client{Timeout: pingTimeout, Transport: &http.Transport{Proxy: HTTPProxy, TLSClientConfig: ProxyTLSConfig(), ForceAttemptHTTP2: true}}
 	if pingOnce(ctx, client) {
 		return false, nil
 	}

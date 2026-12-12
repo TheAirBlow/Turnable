@@ -39,6 +39,7 @@ message InstanceInfo {
   InstanceStatus status = 3;
   string name = 4;
   bool autostart = 5;
+  string group_id = 6; // group the instance belongs to, empty for none
 }
 
 // InstanceEvent is broadcast message about a change to a managed instance's state or config
@@ -110,6 +111,11 @@ message StartClientRequest {
   string platform_id = 7; // comma separated platform IDs tried in that order, "@" for the rest by priority, empty for "@" alone
   bool force_platform = 8; // never switch away from the first picked platform once its retries run out
   optional int32 retries = 9; // overrides every platform's fallback.retries
+  optional bool subscription_auto_refresh = 10; // config is a subscription URL: refresh it periodically, defaults to true
+  optional int32 subscription_refresh_minutes = 11; // config is a subscription URL: minutes between refreshes, defaults to 30
+  int32 subscription_option = 12; // config is a subscription URL, or group_id a subscription group: index of the connection to use, 0 is the first
+  string group_id = 13; // join this group, a subscription group takes its config from the connection picked by subscription_option and config stays empty
+  string group_name = 14; // config is a subscription URL: name of the subscription group created for it, the subscription title when empty
 }
 
 // StartClientResponse carries the new client instance ID or an error
@@ -148,6 +154,7 @@ message UpdateInstanceRequest {
   optional bool autostart = 3;
   optional string config = 4;
   repeated string listen_addrs = 5; // clients only, replaces the list when not empty
+  optional string group_id = 6; // moves the instance to this plain group, empty removes it from its group
 }
 
 // UpdateInstanceResponse is sent in reply to UpdateInstanceRequest
@@ -386,6 +393,8 @@ message GetInstanceResponse {
   string config = 2;
   repeated string listen_addrs = 3;
   string error = 4;
+  string group_id = 5; // group the instance belongs to, empty for none
+  int32 subscription_option = 6; // index of the connection it follows when its group is a subscription
 }
 
 // Usage is traffic in bytes from the server's point of view
@@ -530,6 +539,176 @@ message AddVkAccountResponse {
   string name = 3;
 }
 
+// SubscriptionOption is one connection a subscription offers
+message SubscriptionOption {
+  string name = 1; // display name, empty when the config has none
+}
+
+// SubscriptionInfo is a subscription with everything its server told us
+message SubscriptionInfo {
+  string url = 1;
+  string title = 2;
+  string announce = 3;
+  string support_url = 4;
+  string web_page_url = 5;
+  string filename = 6; // profile name from Content-Disposition
+  int64 upload = 7; // bytes
+  int64 download = 8; // bytes
+  int64 total = 9; // byte quota, 0 means unlimited
+  int64 expire = 10; // unix seconds, 0 means never
+  int32 update_interval_hours = 11; // refresh rate the server asks for, 0 when it does not say
+  string routing = 12; // client routing profile link
+  map<string, string> headers = 13; // every other response header, lowercase names
+  int64 fetched_at = 14; // unix seconds of the last successful fetch
+  repeated SubscriptionOption options = 15;
+  reserved 16;
+  bool auto_refresh = 17;
+  int32 refresh_minutes = 18;
+  int64 next_refresh = 19; // unix seconds, 0 when auto refresh is off
+  string error = 20; // why the last refresh failed, empty when it worked
+}
+
+// FetchSubscriptionRequest downloads a subscription without starting anything, to show its connections
+message FetchSubscriptionRequest {
+  string url = 1;
+}
+
+// FetchSubscriptionResponse is sent in reply to FetchSubscriptionRequest
+message FetchSubscriptionResponse {
+  SubscriptionInfo subscription = 1;
+  string error = 2;
+}
+
+// GroupInfo describes a group of client instances.
+// Groups are optional, an instance belongs to none unless it was started into one.
+// A group of type "subscription" follows a subscription, every member runs one of its connections.
+message GroupInfo {
+  string id = 1;
+  string name = 2;
+  string type = 3; // empty for a plain group, "subscription" for a subscription
+  repeated string instance_ids = 4;
+  SubscriptionInfo subscription = 5; // set for a subscription group
+}
+
+// CreateGroupRequest creates a group, with a subscription_url it becomes a subscription group
+message CreateGroupRequest {
+  string name = 1; // the subscription title when empty and a subscription_url is given
+  string subscription_url = 2;
+  optional bool subscription_auto_refresh = 3; // defaults to true
+  optional int32 subscription_refresh_minutes = 4; // defaults to 30
+}
+
+// CreateGroupResponse is sent in reply to CreateGroupRequest
+message CreateGroupResponse {
+  GroupInfo group = 1;
+  string error = 2;
+}
+
+// ListGroupsRequest requests every group
+message ListGroupsRequest {}
+
+// ListGroupsResponse carries every group
+message ListGroupsResponse {
+  repeated GroupInfo groups = 1;
+}
+
+// UpdateGroupRequest changes a group, unset fields are left alone
+message UpdateGroupRequest {
+  string group_id = 1;
+  optional string name = 2;
+  optional bool subscription_auto_refresh = 3; // subscription groups only
+  optional int32 subscription_refresh_minutes = 4; // subscription groups only
+}
+
+// UpdateGroupResponse is sent in reply to UpdateGroupRequest
+message UpdateGroupResponse {
+  string error = 1;
+}
+
+// DeleteGroupRequest deletes a group.
+// Its instances are kept and leave the group, a subscription group's instances stay on the connection they had.
+// With delete_instances they are stopped and removed too.
+message DeleteGroupRequest {
+  string group_id = 1;
+  bool delete_instances = 2;
+}
+
+// DeleteGroupResponse is sent in reply to DeleteGroupRequest
+message DeleteGroupResponse {
+  string error = 1;
+}
+
+// RefreshGroupRequest refreshes a subscription group now.
+// Instances whose connection changed restart, an INSTANCE_EVENT_TYPE_UPDATED event follows for each of them.
+message RefreshGroupRequest {
+  string group_id = 1;
+}
+
+// RefreshGroupResponse is sent in reply to RefreshGroupRequest
+message RefreshGroupResponse {
+  GroupInfo group = 1;
+  string error = 2;
+}
+
+// GroupEventType describes what happened to a group
+enum GroupEventType {
+  GROUP_EVENT_TYPE_UNSPECIFIED = 0;
+  GROUP_EVENT_TYPE_CREATED = 1;
+  GROUP_EVENT_TYPE_UPDATED = 2; // renamed, members changed or a subscription was refreshed, whether it worked or not
+  GROUP_EVENT_TYPE_DELETED = 3;
+}
+
+// GroupEvent is broadcast when a group is created, changed or deleted
+message GroupEvent {
+  GroupEventType event_type = 1;
+  GroupInfo group = 2;
+}
+
+// VkAccountInfo describes a logged in VK account, the cookie is never sent
+message VkAccountInfo {
+  string id = 1;
+  string name = 2;
+  int64 added_at = 3; // unix seconds
+  int64 last_refresh = 4; // unix seconds, 0 for never
+  string bad = 5; // why the account is unusable, empty while it is good
+}
+
+// ListVkAccountsRequest requests the VK accounts in the order they are tried
+message ListVkAccountsRequest {}
+
+// ListVkAccountsResponse carries the VK accounts in the order they are tried
+message ListVkAccountsResponse {
+  repeated VkAccountInfo accounts = 1;
+  string error = 2;
+}
+
+// ReorderVkAccountsRequest moves the listed accounts to the front in the given order, the rest keep their order after them
+message ReorderVkAccountsRequest {
+  repeated string account_ids = 1;
+}
+
+// ReorderVkAccountsResponse is sent in reply to ReorderVkAccountsRequest and carries the new order
+message ReorderVkAccountsResponse {
+  repeated VkAccountInfo accounts = 1;
+  string error = 2;
+}
+
+// VkAccountEventType describes what happened to the VK accounts
+enum VkAccountEventType {
+  VK_ACCOUNT_EVENT_TYPE_UNSPECIFIED = 0;
+  VK_ACCOUNT_EVENT_TYPE_ADDED = 1;
+  VK_ACCOUNT_EVENT_TYPE_MARKED_BAD = 2; // the account became unusable, reauthenticate it
+  VK_ACCOUNT_EVENT_TYPE_RESTORED = 3; // a bad account is usable again
+  VK_ACCOUNT_EVENT_TYPE_DELETED = 4;
+  VK_ACCOUNT_EVENT_TYPE_REORDERED = 5; // fetch the list again for the new order
+}
+
+// VkAccountEvent is broadcast when a VK account is added, marked bad, restored, deleted or the order changes
+message VkAccountEvent {
+  VkAccountEventType event_type = 1;
+  VkAccountInfo account = 2; // unset for a reorder
+}
+
 // ErrorResponse returns a fatal protocol-level error
 message ErrorResponse {
   string message = 1;
@@ -568,6 +747,14 @@ message Request {
     ListFlagsRequest list_flags = 32;
     SetFlagRequest set_flag = 33;
     AddVkAccountRequest add_vk_account = 34;
+    FetchSubscriptionRequest fetch_subscription = 35;
+    RefreshGroupRequest refresh_group = 36;
+    ListVkAccountsRequest list_vk_accounts = 37;
+    ReorderVkAccountsRequest reorder_vk_accounts = 38;
+    CreateGroupRequest create_group = 39;
+    ListGroupsRequest list_groups = 40;
+    UpdateGroupRequest update_group = 41;
+    DeleteGroupRequest delete_group = 42;
   }
 }
 
@@ -607,5 +794,15 @@ message Response {
     ListFlagsResponse list_flags = 36;
     SetFlagResponse set_flag = 37;
     AddVkAccountResponse add_vk_account = 38;
+    FetchSubscriptionResponse fetch_subscription = 39;
+    RefreshGroupResponse refresh_group = 40;
+    ListVkAccountsResponse list_vk_accounts = 41;
+    ReorderVkAccountsResponse reorder_vk_accounts = 42;
+    VkAccountEvent vk_account_event = 43;
+    CreateGroupResponse create_group = 44;
+    ListGroupsResponse list_groups = 45;
+    UpdateGroupResponse update_group = 46;
+    DeleteGroupResponse delete_group = 47;
+    GroupEvent group_event = 48;
   }
 }

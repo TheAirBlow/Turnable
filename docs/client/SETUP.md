@@ -31,12 +31,13 @@ Point your VPN or proxy client to the address where Turnable is listening. That'
 -p, --platform string  comma separated platform IDs tried in that order, "@" for the rest by priority, or "list" to print every available one
     --force-platform   never switch to another platform once this one runs out of retries
 -r, --retries int      override every platform's fallback.retries (-1 retries forever)
+-o, --option string    subscription connection by list position or name, "list" prints them
 -i, --no-interactive   disable prompts
 -V, --verbose          enable verbose debug logging
 -f, --flag strings     set a runtime flag as key=value (see ../REFERENCE.md#runtime-flags)
 ```
 
-The `[config]` argument is a configuration URL, a path to a JSON file, or a path to a text file holding a single-line URL. It defaults to `config.json`. An `http(s)://` subscription URL (or a file holding one) is also accepted in interactive mode: the client shows the subscription details and lets you pick a connection.
+The `[config]` argument is a configuration URL, a path to a JSON file, or a path to a text file holding a single-line URL. It defaults to `config.json`. An `http(s)://` subscription URL (or a file holding one) is also accepted in interactive mode: the client shows the subscription details and lets you pick a connection. See [Subscriptions](../SUBSCRIPTIONS.md) for what a subscription holds.
 
 ## Updating
 ```bash
@@ -70,6 +71,6 @@ Flags:
 > This is insecure and not recommended. Use only if you know what you're doing.
 
 ## Detailed Configuration
-For detailed information about client configuration options, see [CONFIG.md](CONFIG.md).
+For detailed information about client configuration options, see the [client configuration reference](CONFIG.md).
 
 

@@ -3,7 +3,6 @@ package vk
 
 import (
 	"context"
-	"crypto/tls"
 	"log/slog"
 	"net/url"
 	"sort"
@@ -18,7 +17,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/theairblow/turnable/pkg/common"
-	"github.com/theairblow/turnable/pkg/flags"
 )
 
 const (
@@ -217,7 +215,10 @@ func (V *Handler) ensureInit() {
 		V.httpClient = &http.Client{
 			Timeout: 30 * time.Second,
 			Transport: &http.Transport{
+				Proxy:                 func(r *http.Request) (*url.URL, error) { return common.ProxyFor(r.URL) },
 				DialContext:           common.ResolverDialContext(),
+				TLSClientConfig:       common.ProxyTLSConfig(),
+				ForceAttemptHTTP2:     true,
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 20 * time.Second,
 				ExpectContinueTimeout: 1 * time.Second,
@@ -226,16 +227,6 @@ func (V *Handler) ensureInit() {
 				IdleConnTimeout:       90 * time.Second,
 				DisableCompression:    false,
 			},
-		}
-
-		proxyStr := flags.String("vk.proxy")
-		if !common.IsNullOrWhiteSpace(proxyStr) {
-			proxyURL, _ := url.Parse(proxyStr)
-			transport, _ := V.httpClient.Transport.(*http.Transport)
-			transport.Proxy = http.ProxyURL(proxyURL)
-			transport.TLSClientConfig = &tls.Config{
-				InsecureSkipVerify: true,
-			}
 		}
 
 		V.profile = common.RandomBrowserProfile()

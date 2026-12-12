@@ -24,15 +24,19 @@ const (
 	EventInstanceFailed                   // an instance failed to start
 	EventInstanceUpdated                  // an instance was updated
 	EventSession                          // a tunnel of a server instance opened or closed
+	EventVkAccount                        // a VK account was added, marked bad, restored, deleted or reordered
+	EventGroup                            // a group was created, changed or deleted
 )
 
 // Event is emitted by the client read loop to signal logs, instance events, or disconnects
 type Event struct {
-	Kind          EventKind         // event kind
-	Log           *pb.LogRecord     // log record, for log events
-	InstanceEvent *pb.InstanceEvent // instance event, for instance events
-	SessionEvent  *pb.SessionEvent  // session event, for session events
-	Err           error             // error, for error events
+	Kind          EventKind          // event kind
+	Log           *pb.LogRecord      // log record, for log events
+	InstanceEvent *pb.InstanceEvent  // instance event, for instance events
+	SessionEvent  *pb.SessionEvent   // session event, for session events
+	VkAccount     *pb.VkAccountEvent // VK account event, for VK account events
+	Group         *pb.GroupEvent     // group event, for group events
+	Err           error              // error, for error events
 }
 
 // defaultRequestTimeout is how long a request may wait for its response
@@ -164,6 +168,16 @@ func (c *Client) readLoop() {
 		case resp.GetSessionEvent() != nil:
 			select {
 			case c.eventCh <- Event{Kind: EventSession, SessionEvent: resp.GetSessionEvent()}:
+			default:
+			}
+		case resp.GetVkAccountEvent() != nil:
+			select {
+			case c.eventCh <- Event{Kind: EventVkAccount, VkAccount: resp.GetVkAccountEvent()}:
+			default:
+			}
+		case resp.GetGroupEvent() != nil:
+			select {
+			case c.eventCh <- Event{Kind: EventGroup, Group: resp.GetGroupEvent()}:
 			default:
 			}
 		case resp.GetError() != nil:
@@ -302,6 +316,156 @@ func (c *Client) StartClient(config string, listenAddrs []string, instanceID, na
 	}
 
 	return "", fmt.Errorf("unexpected response type")
+}
+
+// StartClientRequest requests a new client instance from a full request, which is how a subscription URL is started
+func (c *Client) StartClientRequest(req *pb.StartClientRequest) (string, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_StartClient{StartClient: req}})
+	if err != nil {
+		return "", err
+	}
+
+	if sr := resp.GetStartClient(); sr != nil {
+		if sr.Error != "" {
+			return "", fmt.Errorf("start client: %s", sr.Error)
+		}
+		return sr.InstanceId, nil
+	}
+
+	return "", fmt.Errorf("unexpected response type")
+}
+
+// FetchSubscription downloads a subscription through the service, to show its connections before starting one
+func (c *Client) FetchSubscription(url string) (*pb.SubscriptionInfo, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_FetchSubscription{FetchSubscription: &pb.FetchSubscriptionRequest{Url: url}}})
+	if err != nil {
+		return nil, err
+	}
+
+	if fr := resp.GetFetchSubscription(); fr != nil {
+		if fr.Error != "" {
+			return nil, fmt.Errorf("fetch subscription: %s", fr.Error)
+		}
+		return fr.Subscription, nil
+	}
+
+	return nil, fmt.Errorf("unexpected response type")
+}
+
+// RefreshGroup refreshes a subscription group now and returns it with the outcome in its subscription error
+func (c *Client) RefreshGroup(groupID string) (*pb.GroupInfo, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_RefreshGroup{RefreshGroup: &pb.RefreshGroupRequest{GroupId: groupID}}})
+	if err != nil {
+		return nil, err
+	}
+
+	if rr := resp.GetRefreshGroup(); rr != nil {
+		if rr.Error != "" {
+			return rr.Group, fmt.Errorf("refresh group: %s", rr.Error)
+		}
+		return rr.Group, nil
+	}
+
+	return nil, fmt.Errorf("unexpected response type")
+}
+
+// CreateGroup creates a group, with a subscription URL in the request it becomes a subscription group
+func (c *Client) CreateGroup(req *pb.CreateGroupRequest) (*pb.GroupInfo, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_CreateGroup{CreateGroup: req}})
+	if err != nil {
+		return nil, err
+	}
+
+	if cr := resp.GetCreateGroup(); cr != nil {
+		if cr.Error != "" {
+			return nil, fmt.Errorf("create group: %s", cr.Error)
+		}
+		return cr.Group, nil
+	}
+
+	return nil, fmt.Errorf("unexpected response type")
+}
+
+// ListGroups lists every group with its members
+func (c *Client) ListGroups() ([]*pb.GroupInfo, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_ListGroups{ListGroups: &pb.ListGroupsRequest{}}})
+	if err != nil {
+		return nil, err
+	}
+
+	if lr := resp.GetListGroups(); lr != nil {
+		return lr.Groups, nil
+	}
+
+	return nil, fmt.Errorf("unexpected response type")
+}
+
+// UpdateGroup renames a group or changes how its subscription is refreshed
+func (c *Client) UpdateGroup(req *pb.UpdateGroupRequest) error {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_UpdateGroup{UpdateGroup: req}})
+	if err != nil {
+		return err
+	}
+
+	if ur := resp.GetUpdateGroup(); ur != nil {
+		if ur.Error != "" {
+			return fmt.Errorf("update group: %s", ur.Error)
+		}
+		return nil
+	}
+
+	return fmt.Errorf("unexpected response type")
+}
+
+// DeleteGroup deletes a group, its instances leave it unless deleteInstances is set
+func (c *Client) DeleteGroup(groupID string, deleteInstances bool) error {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_DeleteGroup{DeleteGroup: &pb.DeleteGroupRequest{GroupId: groupID, DeleteInstances: deleteInstances}}})
+	if err != nil {
+		return err
+	}
+
+	if dr := resp.GetDeleteGroup(); dr != nil {
+		if dr.Error != "" {
+			return fmt.Errorf("delete group: %s", dr.Error)
+		}
+		return nil
+	}
+
+	return fmt.Errorf("unexpected response type")
+}
+
+// ListVkAccounts lists the VK accounts in the order they are tried
+func (c *Client) ListVkAccounts() ([]*pb.VkAccountInfo, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_ListVkAccounts{ListVkAccounts: &pb.ListVkAccountsRequest{}}})
+	if err != nil {
+		return nil, err
+	}
+
+	if lr := resp.GetListVkAccounts(); lr != nil {
+		if lr.Error != "" {
+			return nil, fmt.Errorf("list vk accounts: %s", lr.Error)
+		}
+		return lr.Accounts, nil
+	}
+
+	return nil, fmt.Errorf("unexpected response type")
+}
+
+// ReorderVkAccounts moves the listed VK accounts to the front in the given order and returns the new order
+func (c *Client) ReorderVkAccounts(accountIDs []string) ([]*pb.VkAccountInfo, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_ReorderVkAccounts{ReorderVkAccounts: &pb.ReorderVkAccountsRequest{AccountIds: accountIDs}}})
+	if err != nil {
+		return nil, err
+	}
+
+	if rr := resp.GetReorderVkAccounts(); rr != nil {
+		if rr.Error != "" {
+			return nil, fmt.Errorf("reorder vk accounts: %s", rr.Error)
+		}
+		return rr.Accounts, nil
+	}
+
+	return nil, fmt.Errorf("unexpected response type")
 }
 
 // StopInstance stops and removes an instance together with its persisted record

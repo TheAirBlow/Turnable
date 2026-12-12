@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/theairblow/turnable/pkg/common"
@@ -94,8 +96,46 @@ func ListAccounts() ([]Account, error) {
 	return file.Accounts, nil
 }
 
+// AccountEventKind says what happened to the stored accounts
+type AccountEventKind int
+
+const (
+	AccountAdded     AccountEventKind = iota + 1 // A new account was logged in
+	AccountMarkedBad                             // An account became unusable
+	AccountRestored                              // A bad account was refreshed or logged in again
+	AccountDeleted                               // An account was removed
+	AccountReordered                             // The order accounts are tried in changed
+)
+
+// AccountEvent describes one change to the stored accounts
+type AccountEvent struct {
+	Kind    AccountEventKind // What happened
+	Account Account          // The account concerned, zero for AccountReordered
+}
+
+var accountObserver atomic.Pointer[func(AccountEvent)] // receives every AccountEvent
+
+// SetAccountObserver sets the function called after each change to the stored accounts, nil removes it
+func SetAccountObserver(fn func(AccountEvent)) {
+	if fn == nil {
+		accountObserver.Store(nil)
+		return
+	}
+	accountObserver.Store(&fn)
+}
+
+// notifyAccount passes an event to the observer
+func notifyAccount(ev *AccountEvent) {
+	if fn := accountObserver.Load(); fn != nil && ev != nil {
+		(*fn)(*ev)
+	}
+}
+
 // MarkAccountBad flags an account as unusable until it is refreshed or logged in again
 func MarkAccountBad(id, reason string) error {
+	var ev *AccountEvent
+	defer func() { notifyAccount(ev) }()
+
 	accountStore.Lock()
 	defer accountStore.Unlock()
 
@@ -105,15 +145,28 @@ func MarkAccountBad(id, reason string) error {
 	}
 	for i := range file.Accounts {
 		if file.Accounts[i].ID == id {
+			if file.Accounts[i].Bad != reason {
+				ev = &AccountEvent{Kind: AccountMarkedBad}
+			}
 			file.Accounts[i].Bad = reason
-			return saveAccountFile(path, file)
+			if err := saveAccountFile(path, file); err != nil {
+				ev = nil
+				return err
+			}
+			if ev != nil {
+				ev.Account = file.Accounts[i]
+			}
+			return nil
 		}
 	}
 	return nil
 }
 
-// UpsertAccount adds the account or replaces the one with the same ID
+// UpsertAccount adds the account or replaces the one with the same ID, keeping its position
 func UpsertAccount(acct Account) error {
+	var ev *AccountEvent
+	defer func() { notifyAccount(ev) }()
+
 	accountStore.Lock()
 	defer accountStore.Unlock()
 
@@ -124,21 +177,37 @@ func UpsertAccount(acct Account) error {
 
 	replaced := false
 	for i, existing := range file.Accounts {
-		if existing.ID == acct.ID {
-			file.Accounts[i] = acct
-			replaced = true
-			break
+		if existing.ID != acct.ID {
+			continue
 		}
+
+		switch {
+		case existing.Bad == "" && acct.Bad != "":
+			ev = &AccountEvent{Kind: AccountMarkedBad, Account: acct}
+		case existing.Bad != "" && acct.Bad == "":
+			ev = &AccountEvent{Kind: AccountRestored, Account: acct}
+		}
+		file.Accounts[i] = acct
+		replaced = true
+		break
 	}
 	if !replaced {
 		file.Accounts = append(file.Accounts, acct)
+		ev = &AccountEvent{Kind: AccountAdded, Account: acct}
 	}
 
-	return saveAccountFile(path, file)
+	if err := saveAccountFile(path, file); err != nil {
+		ev = nil
+		return err
+	}
+	return nil
 }
 
 // DeleteAccount removes an account by ID, reporting whether one was removed
 func DeleteAccount(id string) (bool, error) {
+	var ev *AccountEvent
+	defer func() { notifyAccount(ev) }()
+
 	accountStore.Lock()
 	defer accountStore.Unlock()
 
@@ -148,18 +217,74 @@ func DeleteAccount(id string) (bool, error) {
 	}
 
 	out := file.Accounts[:0]
-	removed := false
+	var removed *Account
 	for _, acct := range file.Accounts {
 		if acct.ID == id {
-			removed = true
+			removed = &acct
 			continue
 		}
 		out = append(out, acct)
 	}
-	if !removed {
+	if removed == nil {
 		return false, nil
 	}
 
 	file.Accounts = out
-	return true, saveAccountFile(path, file)
+	if err := saveAccountFile(path, file); err != nil {
+		return false, err
+	}
+
+	ev = &AccountEvent{Kind: AccountDeleted, Account: *removed}
+	return true, nil
+}
+
+// ReorderAccounts moves the listed accounts to the front in the given order, the rest keep their order after them.
+// Accounts are tried in this order when authorizing a call.
+func ReorderAccounts(ids []string) error {
+	var ev *AccountEvent
+	defer func() { notifyAccount(ev) }()
+
+	accountStore.Lock()
+	defer accountStore.Unlock()
+
+	file, path, err := loadAccountFile()
+	if err != nil {
+		return err
+	}
+
+	byID := make(map[string]Account, len(file.Accounts))
+	for _, acct := range file.Accounts {
+		byID[acct.ID] = acct
+	}
+
+	out := make([]Account, 0, len(file.Accounts))
+	listed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		acct, ok := byID[id]
+		if !ok {
+			return fmt.Errorf("vk: account %q not found", id)
+		}
+		if listed[id] {
+			return fmt.Errorf("vk: account %q is listed twice", id)
+		}
+		listed[id] = true
+		out = append(out, acct)
+	}
+	for _, acct := range file.Accounts {
+		if !listed[acct.ID] {
+			out = append(out, acct)
+		}
+	}
+
+	if slices.EqualFunc(out, file.Accounts, func(a, b Account) bool { return a.ID == b.ID }) {
+		return nil
+	}
+
+	file.Accounts = out
+	if err := saveAccountFile(path, file); err != nil {
+		return err
+	}
+
+	ev = &AccountEvent{Kind: AccountReordered}
+	return nil
 }

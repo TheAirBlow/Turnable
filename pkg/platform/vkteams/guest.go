@@ -113,7 +113,10 @@ func (e *apiError) Error() string {
 var client = &http.Client{
 	Timeout: 30 * time.Second,
 	Transport: &http.Transport{
+		Proxy:                 common.HTTPProxy,
 		DialContext:           common.ResolverDialContext(),
+		ForceAttemptHTTP2:     true,
+		TLSClientConfig:       common.ProxyTLSConfig(),
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,
 	},

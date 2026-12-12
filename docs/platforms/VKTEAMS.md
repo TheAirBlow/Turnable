@@ -4,8 +4,8 @@ The VK Teams platform module signs in as an anonymous guest and starts a call to
 ## Platform Specifications
 | Feature                         | Value             | Notes                                                                 |
 |---------------------------------|-------------------|-----------------------------------------------------------------------|
-| **Max TURN connections per IP** | 10                | Limits concurrent peer connections per TURN server from one address   |
-| **TURN bandwidth limit**        | 200 KB/s per peer | Outbound rate limit per peer connection, same limits as the VK module |
+| **Max TURN connections per IP** | 10                | Limits concurrent peer connections from the same IP address           |
+| **TURN bandwidth limit**        | 200 KB/s per peer | Outbound rate limit per peer connection in TURN mode                  |
 | **Account required**            | No                | A guest identity is created on first use and reused afterwards        |
 
 **Recommended:** this is the easiest platform to start with, since it needs no account. Pair it with the `srtp` cloak and 10-20 peers per session. Set the peer count with `turn.peers`. The TURN limits match the VK module.

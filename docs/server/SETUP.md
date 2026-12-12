@@ -100,4 +100,4 @@ Flags:
 The generated URL or JSON is all you need to send to your users.
 
 ## Detailed Configuration
-For detailed information about server configuration options, see [CONFIG.md](CONFIG.md).
+For detailed information about server configuration options, see the [server configuration reference](CONFIG.md).
