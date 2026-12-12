@@ -26,7 +26,7 @@ type TurnableClient struct {
 
 	running atomic.Bool // the client is running
 
-	targetMu sync.RWMutex         // guards target and handler across platform switches
+	targetMu sync.RWMutex         // guards target, handler and onSwitch across platform switches
 	target   *config.ClientTarget // currently active resolved target
 	handler  connection.Handler   // connection handler of the currently active target
 
@@ -73,6 +73,17 @@ func (c *TurnableClient) Target() *config.ClientTarget {
 	c.targetMu.RLock()
 	defer c.targetMu.RUnlock()
 	return c.target
+}
+
+// Retarget makes the client follow target and onSwitch from its next reconnect on, keeping the live connection
+func (c *TurnableClient) Retarget(target *config.ClientTarget, onSwitch SwitchFunc) {
+	c.targetMu.Lock()
+	defer c.targetMu.Unlock()
+	c.onSwitch = onSwitch
+	c.target = target
+	if h, ok := c.handler.(connection.Retargetable); ok {
+		h.Retarget(target)
+	}
 }
 
 // activeHandler returns the connection handler of the currently active target
@@ -174,9 +185,13 @@ func (c *TurnableClient) forwardEvents(target *config.ClientTarget, handler conn
 		c.out.Publish(ev)
 	}
 
-	switchable := c.onSwitch != nil && c.ctx.Err() == nil && last.Err != nil && errors.Is(last.Err, connection.ErrRetriesExhausted)
+	c.targetMu.RLock()
+	onSwitch := c.onSwitch
+	c.targetMu.RUnlock()
+
+	switchable := onSwitch != nil && c.ctx.Err() == nil && last.Err != nil && errors.Is(last.Err, connection.ErrRetriesExhausted)
 	if switchable {
-		next, err := c.onSwitch(target)
+		next, err := onSwitch(target)
 		if err == nil {
 			if err = c.connectBackend(next); err == nil {
 				_ = handler.Close()

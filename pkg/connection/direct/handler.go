@@ -90,14 +90,29 @@ func (D *Handler) Connect(target *config.ClientTarget) (<-chan connection.Connec
 	return D.events.Chan(), nil
 }
 
+// Retarget replaces the target used by the next reconnect
+func (D *Handler) Retarget(target *config.ClientTarget) {
+	D.mu.Lock()
+	defer D.mu.Unlock()
+	D.target = target
+}
+
+// currentTarget returns the target the next reconnect uses
+func (D *Handler) currentTarget() *config.ClientTarget {
+	D.mu.RLock()
+	defer D.mu.RUnlock()
+	return D.target
+}
+
 // open authorizes with the platform and starts maintaining peers
 func (D *Handler) open() error {
-	handler, err := platform.NewHandler(D.target.Entry)
+	target := D.currentTarget()
+	handler, err := platform.NewHandler(target.Entry)
 	if err != nil {
 		return err
 	}
 	handler.SetLogger(D.logger())
-	plat, err := handler.Open(D.ctx, platform.OpenRequest{Gateway: D.target.Server.Gateway, Cloak: D.target.Server.Cloak})
+	plat, err := handler.Open(D.ctx, platform.OpenRequest{Gateway: target.Server.Gateway, Cloak: target.Server.Cloak})
 	if err != nil {
 		return err
 	}
@@ -157,7 +172,7 @@ func (D *Handler) read(p peer.Peer) {
 
 // maintain tops the peer count up to the configured number
 func (D *Handler) maintain(plat platform.Session) {
-	want := D.target.Entry.Peers()
+	want := D.currentTarget().Entry.Peers()
 	if max := plat.MaxPeers(); max > 0 && want > max {
 		want = max
 	}

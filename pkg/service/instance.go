@@ -287,20 +287,20 @@ func buildServerInstance(serverID string, rawConfig string, provider providers.P
 	return engine.NewTurnableServer(serverID, cfg, provider), nil
 }
 
-// buildClientInstance creates a client from a config, switching platforms unless forcePlatform is set
-func buildClientInstance(rawConfig string, serverID, platformID string, forcePlatform bool, retries *int, onUpdate func(raw string)) (*engine.TurnableClient, error) {
+// buildClientTarget resolves a client config into its first target and the function picking the ones after it
+func buildClientTarget(rawConfig string, serverID, platformID string, forcePlatform bool, retries *int, onUpdate func(raw string)) (*config.ClientTarget, engine.SwitchFunc, error) {
 	cfg, err := config.ParseClientConfig([]byte(rawConfig))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("validate client config: %w", err)
+		return nil, nil, fmt.Errorf("validate client config: %w", err)
 	}
 
 	switcher, target, err := cfg.Switcher(serverID, platformID, forcePlatform, retries)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// An update keeps the form the config was given in
@@ -315,7 +315,17 @@ func buildClientInstance(rawConfig string, serverID, platformID string, forcePla
 		}
 	})
 
-	return engine.NewSwitchingClient(target, switcher.Next), nil
+	return target, switcher.Next, nil
+}
+
+// buildClientInstance creates a client from a config, switching platforms unless forcePlatform is set
+func buildClientInstance(rawConfig string, serverID, platformID string, forcePlatform bool, retries *int, onUpdate func(raw string)) (*engine.TurnableClient, error) {
+	target, next, err := buildClientTarget(rawConfig, serverID, platformID, forcePlatform, retries, onUpdate)
+	if err != nil {
+		return nil, err
+	}
+
+	return engine.NewSwitchingClient(target, next), nil
 }
 
 // handleValidateServerConfig validates a server config

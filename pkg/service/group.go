@@ -617,7 +617,7 @@ func (s *Server) refreshGroup(ctx context.Context, g *Group) error {
 	return err
 }
 
-// followSubscription moves an instance onto the current link of its connection, restarting it when that changed
+// followSubscription moves an instance onto the current link of its connection
 func (s *Server) followSubscription(inst *Instance, sub *subscription.Subscription) error {
 	link := inst.link
 	if link == nil {
@@ -654,8 +654,22 @@ func (s *Server) followSubscription(inst *Instance, sub *subscription.Subscripti
 	return nil
 }
 
-// applyConfig makes an instance run a new config, restarting it unless it is stopped
+// applyConfig makes an instance run a new config, keeping a running client connected until it drops
 func (s *Server) applyConfig(inst *Instance, raw string) error {
+	if !inst.Stopped() && inst.client != nil && inst.client.IsRunning() {
+		target, next, err := buildClientTarget(raw, inst.serverID, inst.platformID, inst.forcePlatform, inst.retries, func(raw string) { s.clientConfigUpdated(inst, raw) })
+		if err != nil {
+			return err
+		}
+
+		s.opMu.Lock()
+		defer s.opMu.Unlock()
+		inst.client.Retarget(target, next)
+		inst.setRawConfig(raw)
+		s.instanceSaved(inst)
+		return nil
+	}
+
 	if !inst.Stopped() {
 		err := s.replaceInstance(inst.ID, inst, inst.attempt.Load(), func(sp *instanceSpec) { sp.config = raw }, false)
 		if errors.Is(err, errInstanceReplaced) {

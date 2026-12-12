@@ -56,6 +56,11 @@ type Handler interface {
 	SetLogger(log *slog.Logger)                                                         // Changes the slog logger instance
 }
 
+// Retargetable is implemented by client handlers that adopt a new target on their next reconnect
+type Retargetable interface {
+	Retarget(target *config.ClientTarget) // Replaces the target without dropping the live connection
+}
+
 // ServerClient represents a server client
 type ServerClient struct {
 	Address     net.Addr          // IP and port of the client

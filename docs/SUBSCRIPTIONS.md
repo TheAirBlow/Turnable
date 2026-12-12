@@ -48,7 +48,7 @@ In the protocol these are `subscription_option`, `subscription_refresh_minutes` 
 Every refresh does this:
 - It fetches the subscription once for the whole group and stores the metadata, so traffic, expiry and announcements stay current.
 - It finds the connection of each member, by name first and by index when the name is gone.
-- A member whose link changed is rebuilt with the new link and restarted. The other members are left alone. The `platform_id`, `force_platform` and `retries` overrides are kept.
+- A member whose link changed switches to the new link without disconnecting. A running client keeps its connection and uses the new link once it drops or gets kicked, a stopped one just stores it. The other members are left alone. The `platform_id`, `force_platform` and `retries` overrides are kept.
 - If the subscription is unreachable, answers with an error, or no longer offers a member's connection, the affected instances keep running on their last config. The failure is shown as `error` on the group and the next try happens on schedule.
 
 Changing a member's `config`, or moving it to another group, takes it out of the subscription. It keeps running the config it has.
@@ -64,7 +64,7 @@ Everything the panel sent is available to service clients:
 | Refresh right now | `refresh-group <id>` (`RefreshGroup`) |
 | Change a group | `update-group <id> name=<name> auto-refresh=<bool> refresh=<minutes>` (`UpdateGroup`) |
 | Remove a group | `delete-group <id> [instances]` (`DeleteGroup`). Its instances stay and run their last connection, `instances` removes them too |
-| Learn that something changed | A `GroupEvent` is pushed when a group is created, changed, refreshed, joined, left or deleted, and an `UPDATED` instance event follows each restarted member |
+| Learn that something changed | A `GroupEvent` is pushed when a group is created, changed, refreshed, joined, left or deleted, and an `UPDATED` instance event follows each member that took a new link |
 
 `SubscriptionInfo` holds the URL, title, announcement, support URL, web page URL, profile name, upload, download, quota, expiry, the interval the server asks for, the routing link, every other header the panel sent, the time of the last fetch, the connection names and the refresh state. The service never refreshes on the interval the server asks for, only on its own setting.
 
@@ -91,7 +91,7 @@ Any other header is passed on as it is, except the plain transport ones such as 
 These rules keep refreshing cheap and make sure clients never restart for no reason.
 
 - Recognize Turnable by a User-Agent that contains `turnable`, in any letter case. Answer it with `turnable://` links and answer other apps with their own formats.
-- Keep the links byte for byte identical while the connection has not changed. A refresh compares the link, and a different one restarts the instance. Do not put timestamps, nonces or random ordering into a link.
+- Keep the links byte for byte identical while the connection has not changed. A refresh compares the link, and a different one makes the instance switch to it on its next reconnect. Do not put timestamps, nonces or random ordering into a link.
 - Keep connection names unique and stable. They identify a connection across refreshes. The position in the list is only a fallback.
 - Answer `200` with at least one link. Use `403` or `404` for a token that is revoked or unknown. Expired and over quota users should still get `200` with accurate `Subscription-Userinfo` and an `Announce`, so their app can say why it stopped working.
 - Send `Subscription-Userinfo` in bytes and unix seconds, and send `Cache-Control: no-store`.

@@ -117,6 +117,14 @@ func (D *Handler) syncConfig(ctx context.Context, cs *clientSession, target *con
 	}
 }
 
+// Retarget replaces the target used by the next reconnect
+func (D *Handler) Retarget(target *config.ClientTarget) {
+	c := &D.client
+	c.mu.Lock()
+	c.target = target
+	c.mu.Unlock()
+}
+
 // applyUpdate swaps in the target refreshed by an update from the server
 func (D *Handler) applyUpdate(update config.ClientUpdate) {
 	c := &D.client

@@ -130,12 +130,12 @@ func TestSubscriptionGroup(t *testing.T) {
 		t.Fatal("an unchanged subscription rebuilt an instance")
 	}
 
-	// Only the member whose connection changed restarts
+	// Only the member whose connection changed takes the new config
 	served.Store(oneB + "\n" + two + "\n")
 	if err := s.refreshGroup(context.Background(), g); err != nil {
 		t.Fatal(err)
 	}
-	if s.instance(id1) == first || s.instance(id1).rawConfig() != oneB || s.instance(id2) != second {
+	if s.instance(id1).rawConfig() != oneB || s.instance(id2) != second {
 		t.Fatal("the changed connection was not applied to its member alone")
 	}
 	if s.instance(id1).link != first.link || s.instance(id1).group() != gid {
