@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/theairblow/turnable/pkg/config"
 	pb "github.com/theairblow/turnable/pkg/service/proto"
 	"github.com/theairblow/turnable/pkg/subscription"
 )
@@ -19,6 +20,7 @@ const (
 	subDefaultRefresh     = 30 * time.Minute   // Refresh interval when none is given
 	subMaxRefresh         = 7 * 24 * time.Hour // Longest refresh interval accepted
 	subCheckInterval      = 30 * time.Second   // How often groups are checked for a due refresh
+	defaultGroupID        = "default"          // ID of the plain group that takes clients without a group of their own
 )
 
 // Group is a named set of client instances, a subscription group also follows a subscription
@@ -225,6 +227,22 @@ func (src *subscriptionSource) due(now time.Time) bool {
 	return src.auto && !now.Before(src.next)
 }
 
+// optionIndex returns the position of the connection called name
+func (src *subscriptionSource) optionIndex(name string) (int, error) {
+	if name == "" {
+		return 0, errors.New("connection name cannot be empty")
+	}
+
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	for i, opt := range src.options {
+		if opt.Name == name {
+			return i, nil
+		}
+	}
+	return 0, fmt.Errorf("subscription has no connection named %q", name)
+}
+
 // option returns the connection at idx
 func (src *subscriptionSource) option(idx int) (subscription.Option, error) {
 	src.mu.Lock()
@@ -255,6 +273,13 @@ func (src *subscriptionSource) configure(auto *bool, minutes *int32) error {
 	}
 	src.schedule()
 	return nil
+}
+
+// setURL changes the subscription URL
+func (src *subscriptionSource) setURL(url string) {
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	src.url = url
 }
 
 // record stores a successful fetch
@@ -294,12 +319,7 @@ func (src *subscriptionSource) proto() *pb.SubscriptionInfo {
 	src.mu.Lock()
 	defer src.mu.Unlock()
 
-	names := make([]string, len(src.options))
-	for i, opt := range src.options {
-		names[i] = opt.Name
-	}
-
-	info := subscriptionInfoProto(src.info, names)
+	info := subscriptionInfoProto(src.info, src.options)
 	info.AutoRefresh = src.auto
 	info.RefreshMinutes = int32(src.interval / time.Minute)
 	if !src.next.IsZero() {
@@ -309,8 +329,8 @@ func (src *subscriptionSource) proto() *pb.SubscriptionInfo {
 	return info
 }
 
-// subscriptionInfoProto converts fetched subscription metadata and connection names
-func subscriptionInfoProto(info subscription.Info, names []string) *pb.SubscriptionInfo {
+// subscriptionInfoProto converts fetched subscription metadata and its connections
+func subscriptionInfoProto(info subscription.Info, options []subscription.Option) *pb.SubscriptionInfo {
 	out := &pb.SubscriptionInfo{
 		Url:                 info.URL,
 		Title:               info.Title,
@@ -329,19 +349,35 @@ func subscriptionInfoProto(info subscription.Info, names []string) *pb.Subscript
 	if !info.FetchedAt.IsZero() {
 		out.FetchedAt = info.FetchedAt.Unix()
 	}
-	for _, name := range names {
-		out.Options = append(out.Options, &pb.SubscriptionOption{Name: name})
+	for _, opt := range options {
+		out.Options = append(out.Options, &pb.SubscriptionOption{Name: opt.Name, Platforms: platformPreviews(opt.URL)})
 	}
 	return out
 }
 
-// optionNames lists the names of a subscription's connections
-func optionNames(sub *subscription.Subscription) []string {
-	names := make([]string, len(sub.Options))
-	for i, opt := range sub.Options {
-		names[i] = opt.Name
+// platformPreviews lists the platforms a connection offers, nothing when its config cannot be read
+func platformPreviews(raw string) []*pb.PlatformPreview {
+	cfg, err := config.ParseClientConfig([]byte(raw))
+	if err != nil {
+		return nil
 	}
-	return names
+
+	var out []*pb.PlatformPreview
+	for _, serverID := range cfg.ServerIDs() {
+		platforms := cfg.Servers[serverID].Platforms
+		for _, id := range platforms.IDs() {
+			entry, _ := platforms.Get(id)
+			out = append(out, &pb.PlatformPreview{
+				ServerId:      serverID,
+				Id:            id,
+				Platform:      entry.Platform,
+				Name:          entry.Name,
+				Priority:      int32(entry.Priority),
+				SignalingOnly: entry.SignalingOnly,
+			})
+		}
+	}
+	return out
 }
 
 // fetchSubscription downloads a subscription in service mode
@@ -435,6 +471,25 @@ func (s *Server) emitGroupUpdated(id string) {
 	}
 }
 
+// ensureDefaultGroup returns the plain group that takes clients without a group of their own, creating it when missing
+func (s *Server) ensureDefaultGroup() *Group {
+	s.mu.Lock()
+	g, ok := s.groups[defaultGroupID]
+	if !ok {
+		g = &Group{ID: defaultGroupID, name: "Default"}
+		s.groups[g.ID] = g
+	}
+	s.mu.Unlock()
+
+	if !ok {
+		if err := s.saveGroup(g); err != nil {
+			s.log.Warn("persist: failed to save default group", "error", err)
+		}
+		s.emitGroupEvent(g, pb.GroupEventType_GROUP_EVENT_TYPE_CREATED)
+	}
+	return g
+}
+
 // createGroup creates a plain group, or a subscription group when a subscription URL is given
 func (s *Server) createGroup(ctx context.Context, name, subURL string, auto *bool, minutes *int32) (*Group, error) {
 	g := &Group{ID: uuid.NewString(), name: strings.TrimSpace(name)}
@@ -479,7 +534,7 @@ func (s *Server) createGroup(ctx context.Context, name, subURL string, auto *boo
 }
 
 // updateGroup applies an UpdateGroupRequest
-func (s *Server) updateGroup(req *pb.UpdateGroupRequest) error {
+func (s *Server) updateGroup(ctx context.Context, req *pb.UpdateGroupRequest) error {
 	g, err := s.getGroup(req.GroupId)
 	if err != nil {
 		return err
@@ -488,8 +543,11 @@ func (s *Server) updateGroup(req *pb.UpdateGroupRequest) error {
 	if req.Name != nil && strings.TrimSpace(*req.Name) == "" {
 		return errors.New("name cannot be empty")
 	}
-	if g.src == nil && (req.SubscriptionAutoRefresh != nil || req.SubscriptionRefreshMinutes != nil) {
+	if g.src == nil && (req.SubscriptionAutoRefresh != nil || req.SubscriptionRefreshMinutes != nil || req.SubscriptionUrl != nil) {
 		return errNotSubscription
+	}
+	if req.SubscriptionUrl != nil && !subscription.IsURL([]byte(strings.TrimSpace(*req.SubscriptionUrl))) {
+		return errors.New("subscription_url must be an http or https URL")
 	}
 	if g.src != nil {
 		if err := g.src.configure(req.SubscriptionAutoRefresh, req.SubscriptionRefreshMinutes); err != nil {
@@ -504,6 +562,9 @@ func (s *Server) updateGroup(req *pb.UpdateGroupRequest) error {
 
 	err = s.saveGroup(g)
 	s.emitGroupEvent(g, pb.GroupEventType_GROUP_EVENT_TYPE_UPDATED)
+	if req.SubscriptionUrl != nil {
+		return errors.Join(err, s.refreshFrom(ctx, g, strings.TrimSpace(*req.SubscriptionUrl)))
+	}
 	return err
 }
 
@@ -515,7 +576,15 @@ func (s *Server) deleteGroup(id string, deleteInstances bool) error {
 	}
 
 	members := s.groupMembers(id)
+	if id == defaultGroupID && len(members) > 0 && !deleteInstances {
+		return errors.New("the default group holds clients, move them elsewhere or delete them with it")
+	}
+
 	info := s.groupProto(g)
+	var fallback *Group
+	if !deleteInstances && len(members) > 0 {
+		fallback = s.ensureDefaultGroup()
+	}
 
 	s.mu.Lock()
 	delete(s.groups, id)
@@ -525,14 +594,21 @@ func (s *Server) deleteGroup(id string, deleteInstances bool) error {
 	var errs []error
 	for _, inst := range members {
 		if deleteInstances {
-			if err := s.stopInstance(inst.ID, false); err != nil {
+			if _, err := s.stopInstance(inst.ID, false); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
 
-		inst.leaveGroup()
-		s.instanceSaved(inst)
+		s.opMu.Lock()
+		if cur := s.currentInstance(inst.ID); cur != nil {
+			cur.moveToPlainGroup(fallback.ID)
+			s.instanceSaved(cur)
+		}
+		s.opMu.Unlock()
+	}
+	if fallback != nil {
+		s.emitGroupUpdated(fallback.ID)
 	}
 
 	s.broadcast(&pb.Response{Payload: &pb.Response_GroupEvent{GroupEvent: &pb.GroupEvent{EventType: pb.GroupEventType_GROUP_EVENT_TYPE_DELETED, Group: info}}})
@@ -581,6 +657,11 @@ func (s *Server) subscriptionLoop(stop <-chan struct{}) {
 
 // refreshGroup fetches a group's subscription and moves each instance onto its connection's current link
 func (s *Server) refreshGroup(ctx context.Context, g *Group) error {
+	return s.refreshFrom(ctx, g, "")
+}
+
+// refreshFrom is refreshGroup fetching from newURL when given, which replaces the group's URL once it has been fetched
+func (s *Server) refreshFrom(ctx context.Context, g *Group, newURL string) error {
 	src := g.src
 	if src == nil {
 		return errNotSubscription
@@ -592,14 +673,21 @@ func (s *Server) refreshGroup(ctx context.Context, g *Group) error {
 	src.mu.Lock()
 	url := src.url
 	src.mu.Unlock()
+	if newURL != "" {
+		url = newURL
+	}
 
 	sub, err := fetchSubscription(ctx, url)
 	if err != nil {
+		if newURL != "" {
+			return err
+		}
 		src.fail(err)
 		s.groupSaved(g)
 		return err
 	}
 
+	src.setURL(url)
 	src.record(sub)
 
 	var errs []error
@@ -619,7 +707,7 @@ func (s *Server) refreshGroup(ctx context.Context, g *Group) error {
 
 // followSubscription moves an instance onto the current link of its connection
 func (s *Server) followSubscription(inst *Instance, sub *subscription.Subscription) error {
-	link := inst.link
+	link := inst.getLink()
 	if link == nil {
 		return nil
 	}
@@ -654,35 +742,66 @@ func (s *Server) followSubscription(inst *Instance, sub *subscription.Subscripti
 	return nil
 }
 
+// followTarget resolves the connection an update asks a subscription client to follow
+func (s *Server) followTarget(inst *Instance, req *pb.UpdateInstanceRequest) (subscription.Option, int, error) {
+	if inst.getLink() == nil {
+		return subscription.Option{}, 0, errors.New("the instance does not follow a subscription")
+	}
+
+	g, err := s.getGroup(inst.group())
+	if err != nil {
+		return subscription.Option{}, 0, err
+	}
+	if g.src == nil {
+		return subscription.Option{}, 0, errNotSubscription
+	}
+
+	idx := 0
+	if req.SubscriptionOption != nil {
+		idx = int(*req.SubscriptionOption)
+	}
+	if req.SubscriptionOptionName != nil {
+		if idx, err = g.src.optionIndex(*req.SubscriptionOptionName); err != nil {
+			return subscription.Option{}, 0, err
+		}
+	}
+
+	opt, err := g.src.option(idx)
+	return opt, idx, err
+}
+
 // applyConfig makes an instance run a new config, keeping a running client connected until it drops
 func (s *Server) applyConfig(inst *Instance, raw string) error {
-	if !inst.Stopped() && inst.client != nil && inst.client.IsRunning() {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	return s.applyConfigLocked(inst.ID, raw)
+}
+
+// applyConfigLocked is applyConfig for a caller that holds opMu, it acts on the instance registered under id
+func (s *Server) applyConfigLocked(id, raw string) error {
+	inst := s.currentInstance(id)
+	if inst == nil {
+		return nil
+	}
+
+	switch {
+	case inst.Stopped():
+		inst.setRawConfig(raw)
+		s.instanceSaved(inst)
+		return nil
+	case inst.client != nil && inst.client.IsRunning():
 		target, next, err := buildClientTarget(raw, inst.serverID, inst.platformID, inst.forcePlatform, inst.retries, func(raw string) { s.clientConfigUpdated(inst, raw) })
 		if err != nil {
 			return err
 		}
 
-		s.opMu.Lock()
-		defer s.opMu.Unlock()
 		inst.client.Retarget(target, next)
 		inst.setRawConfig(raw)
 		s.instanceSaved(inst)
 		return nil
 	}
 
-	if !inst.Stopped() {
-		err := s.replaceInstance(inst.ID, inst, inst.attempt.Load(), func(sp *instanceSpec) { sp.config = raw }, false)
-		if errors.Is(err, errInstanceReplaced) {
-			return nil
-		}
-		return err
-	}
-
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	inst.setRawConfig(raw)
-	s.instanceSaved(inst)
-	return nil
+	return s.replaceLocked(id, nil, inst.attempt.Load(), func(sp *instanceSpec) { sp.config = raw }, false)
 }
 
 // instanceSaved persists an instance after its group state changed and tells clients

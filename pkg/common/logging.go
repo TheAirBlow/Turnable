@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/theairblow/turnable/pkg/flags"
 )
 
 var (
@@ -17,9 +19,21 @@ var (
 	level = new(slog.LevelVar) // Current log level
 )
 
-// init initializes slog and defaults to using a pretty-print logging handler
+// init registers the log level flag, initializes slog and defaults to using a pretty-print logging handler
 func init() {
-	level.Set(slog.LevelInfo)
+	flags.Register(flags.Def{
+		Key:         "logging.min_level",
+		Kind:        flags.KindString,
+		Default:     "info",
+		Description: "minimum log level: debug, info, warn or error",
+		Validate:    func(v string) error { _, err := parseLogLevel(v); return err },
+		Apply: func(v string) {
+			if l, err := parseLogLevel(v); err == nil {
+				level.Set(l)
+			}
+		},
+	})
+
 	defaultHandler := NewPrettyHandler(os.Stdout, &slog.HandlerOptions{Level: level})
 	SetLogHandler(defaultHandler)
 }
@@ -190,7 +204,18 @@ func SetLogHandler(h slog.Handler) {
 	slog.SetDefault(slog.New(h))
 }
 
-// SetLogLevel changes the current log level
-func SetLogLevel(newLevel int) {
-	level.Set(slog.Level(newLevel))
+// parseLogLevel converts a level name to its slog level
+func parseLogLevel(name string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("invalid log level %q (use debug, info, warn or error)", name)
+	}
 }

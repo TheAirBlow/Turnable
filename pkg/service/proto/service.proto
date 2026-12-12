@@ -39,7 +39,10 @@ message InstanceInfo {
   InstanceStatus status = 3;
   string name = 4;
   bool autostart = 5;
-  string group_id = 6; // group the instance belongs to, empty for none
+  string group_id = 6; // group the instance belongs to, set for every client and empty for servers
+  string error = 7; // why the last start failed, empty while it works
+  string active_server_id = 8; // clients only: server of the platform the tunnel is on or connecting through
+  string active_platform_id = 9; // clients only: platform entry the tunnel is on or connecting through
 }
 
 // InstanceEvent is broadcast message about a change to a managed instance's state or config
@@ -70,6 +73,7 @@ message ServerHello {
   uint32 version = 2;
   bool auth_required = 3;
   bytes public_key = 4;
+  string app_version = 5; // Turnable version the service runs, sent before authentication
 }
 
 // ClientHello is sent by the client in response if auth is required
@@ -113,9 +117,10 @@ message StartClientRequest {
   optional int32 retries = 9; // overrides every platform's fallback.retries
   optional bool subscription_auto_refresh = 10; // config is a subscription URL: refresh it periodically, defaults to true
   optional int32 subscription_refresh_minutes = 11; // config is a subscription URL: minutes between refreshes, defaults to 30
-  int32 subscription_option = 12; // config is a subscription URL, or group_id a subscription group: index of the connection to use, 0 is the first
-  string group_id = 13; // join this group, a subscription group takes its config from the connection picked by subscription_option and config stays empty
-  string group_name = 14; // config is a subscription URL: name of the subscription group created for it, the subscription title when empty
+  int32 subscription_option = 12; // group_id is a subscription group: index of the connection to use, 0 is the first
+  string group_id = 13; // group to join, required. A subscription group takes its config from the connection picked by subscription_option and config stays empty
+  reserved 14;
+  string subscription_option_name = 15; // group_id is a subscription group: name of the connection to use, takes precedence over subscription_option
 }
 
 // StartClientResponse carries the new client instance ID or an error
@@ -134,6 +139,7 @@ message StopInstanceRequest {
 // StopInstanceResponse is sent in reply to StopInstanceRequest
 message StopInstanceResponse {
   string error = 1;
+  map<string, Usage> usage = 2; // server instances stopped without keep: usage nobody collected yet, user UUID to usage
 }
 
 // RestartInstanceRequest restarts an instance from its stored config, also revives stopped and failed ones
@@ -147,14 +153,23 @@ message RestartInstanceResponse {
 }
 
 // UpdateInstanceRequest changes an instance, unset fields are left alone.
-// A changed config or listen address list restarts the instance.
+// A changed config, listen address list or platform setting restarts the instance.
+// A changed subscription_option keeps a connected client up until it drops.
 message UpdateInstanceRequest {
   string instance_id = 1;
   optional string name = 2;
   optional bool autostart = 3;
   optional string config = 4;
   repeated string listen_addrs = 5; // clients only, replaces the list when not empty
-  optional string group_id = 6; // moves the instance to this plain group, empty removes it from its group
+  optional string group_id = 6; // moves the instance to this plain group, never empty
+  optional string platform_id = 7; // clients only: platform spec as in StartClientRequest.platform_id, empty for "@"
+  optional bool force_platform = 8; // clients only
+  optional int32 retries = 9; // clients only: overrides every platform's fallback.retries
+  bool reset_retries = 10; // clients only: drops the retries override, retries is ignored when set
+  optional int32 subscription_option = 11; // clients of a subscription group only: connection to follow
+  optional string server_id = 12; // clients: server to connect to, servers: server ID in user access rules. Restarts the instance
+  optional string provider_uuid = 13; // servers only: provider to run on, restarts the instance
+  optional string subscription_option_name = 14; // clients of a subscription group only: name of the connection to follow, takes precedence over subscription_option
 }
 
 // UpdateInstanceResponse is sent in reply to UpdateInstanceRequest
@@ -281,7 +296,8 @@ message RouteInfo {
   string id = 1;
   string target = 2;
   string socket = 3;
-  string transport = 4;
+  reserved 4;
+  reserved "transport";
   int32 port_hint = 5;
   string name = 6;
   NameMultipleInfo name_multiple = 7;
@@ -395,6 +411,11 @@ message GetInstanceResponse {
   string error = 4;
   string group_id = 5; // group the instance belongs to, empty for none
   int32 subscription_option = 6; // index of the connection it follows when its group is a subscription
+  string platform_id = 7; // clients only: platform spec, empty for "@"
+  bool force_platform = 8; // clients only
+  optional int32 retries = 9; // clients only: override of every platform's fallback.retries, unset for none
+  string server_id = 10; // clients: server to connect to, empty for any. Servers: server ID in user access rules
+  string provider_uuid = 11; // servers only: provider the instance runs on
 }
 
 // Usage is traffic in bytes from the server's point of view
@@ -539,9 +560,20 @@ message AddVkAccountResponse {
   string name = 3;
 }
 
+// PlatformPreview is one platform entry of a subscription connection
+message PlatformPreview {
+  string server_id = 1;
+  string id = 2; // platform entry ID, what a platform spec names
+  string platform = 3; // platform handler, like "vk"
+  string name = 4; // display name, empty when the entry has none
+  int32 priority = 5;
+  bool signaling_only = 6; // only relays other platforms' handshakes
+}
+
 // SubscriptionOption is one connection a subscription offers
 message SubscriptionOption {
   string name = 1; // display name, empty when the config has none
+  repeated PlatformPreview platforms = 2; // platforms the connection offers, empty when its config cannot be read
 }
 
 // SubscriptionInfo is a subscription with everything its server told us
@@ -618,6 +650,7 @@ message UpdateGroupRequest {
   optional string name = 2;
   optional bool subscription_auto_refresh = 3; // subscription groups only
   optional int32 subscription_refresh_minutes = 4; // subscription groups only
+  optional string subscription_url = 5; // subscription groups only: follow this URL instead, fetched first and refreshed into every member
 }
 
 // UpdateGroupResponse is sent in reply to UpdateGroupRequest
@@ -682,6 +715,36 @@ message ListVkAccountsResponse {
   string error = 2;
 }
 
+// DeleteVkAccountRequest removes a VK account, a VK_ACCOUNT_EVENT_TYPE_DELETED event follows
+message DeleteVkAccountRequest {
+  string account_id = 1;
+}
+
+// DeleteVkAccountResponse is sent in reply to DeleteVkAccountRequest
+message DeleteVkAccountResponse {
+  string error = 1;
+}
+
+// RefreshVkAccountsRequest refreshes the cookies of the listed accounts now, every account when none is listed
+message RefreshVkAccountsRequest {
+  repeated string account_ids = 1;
+}
+
+// RefreshVkAccountsResponse carries the accounts as they stand afterwards and why each failed one did
+message RefreshVkAccountsResponse {
+  repeated VkAccountInfo accounts = 1;
+  map<string, string> errors = 2; // account ID to why its refresh failed
+  string error = 3;
+}
+
+// GetVersionRequest requests the version of the service
+message GetVersionRequest {}
+
+// GetVersionResponse carries the version of the service
+message GetVersionResponse {
+  string version = 1;
+}
+
 // ReorderVkAccountsRequest moves the listed accounts to the front in the given order, the rest keep their order after them
 message ReorderVkAccountsRequest {
   repeated string account_ids = 1;
@@ -707,6 +770,81 @@ enum VkAccountEventType {
 message VkAccountEvent {
   VkAccountEventType event_type = 1;
   VkAccountInfo account = 2; // unset for a reorder
+}
+
+// GenerateClientConfigRequest builds a client config for a user out of the server instances the service runs
+message GenerateClientConfigRequest {
+  string user_uuid = 1;
+  repeated string route_ids = 2; // routes to include, every route the user may use when empty
+  repeated string server_ids = 3; // only include these servers, every one when empty
+  bool json = 4; // reply with JSON instead of a turnable:// URL
+}
+
+// GenerateClientConfigResponse carries the generated config or an error
+message GenerateClientConfigResponse {
+  string config = 1;
+  string error = 2;
+}
+
+// GenerateKeypairRequest asks for a new ML-KEM-768 key pair
+message GenerateKeypairRequest {}
+
+// GenerateKeypairResponse carries the new key pair
+message GenerateKeypairResponse {
+  string pub_key = 1;
+  string priv_key = 2;
+  string error = 3;
+}
+
+// CalculateMtuRequest asks for the MTU left for tunneled traffic
+message CalculateMtuRequest {
+  string config = 1; // client config JSON or URL, a TURN platform with no cloak is assumed when empty
+  int32 base_mtu = 2; // MTU of the underlying link, 576 to 65535
+}
+
+// MtuLayer is one layer's share of the per-packet overhead
+message MtuLayer {
+  string name = 1;
+  int32 overhead = 2; // bytes
+}
+
+// MtuReport is the overhead breakdown of one way of reaching a server
+message MtuReport {
+  string server_id = 1; // empty for the generic stack
+  string platform_id = 2; // empty for the generic stack
+  int32 link_mtu = 3;
+  repeated MtuLayer layers = 4; // from the wire inwards
+  int32 datagram = 5; // largest datagram a UDP route carries
+}
+
+// CalculateMtuResponse carries the reports and the worst case across them
+message CalculateMtuResponse {
+  repeated MtuReport reports = 1;
+  int32 datagram = 2; // largest datagram that fits on every platform
+  int32 wireguard_mtu = 3;
+  string error = 4;
+}
+
+// CacheDnsRequest warms up the DNS cache
+message CacheDnsRequest {}
+
+// CacheDnsResponse is sent in reply to CacheDnsRequest
+message CacheDnsResponse {
+  string error = 1;
+}
+
+// ProbeRequest checks which services are reachable under whitelists
+message ProbeRequest {
+  string services = 1; // one service per line as <name> <url1> [url2...], turn:IP[:port] and tcp:IP:port also work, text after # is ignored
+  int32 parallel = 2; // connections to make at once, 64 when 0
+  int32 timeout_seconds = 3; // timeout of one request, 5 when 0
+  bool force = 4; // skip the whitelist check
+}
+
+// ProbeResponse carries one JSON object per service
+message ProbeResponse {
+  string results = 1; // JSON lines in the order services finished
+  string error = 2;
 }
 
 // ErrorResponse returns a fatal protocol-level error
@@ -755,6 +893,14 @@ message Request {
     ListGroupsRequest list_groups = 40;
     UpdateGroupRequest update_group = 41;
     DeleteGroupRequest delete_group = 42;
+    DeleteVkAccountRequest delete_vk_account = 43;
+    RefreshVkAccountsRequest refresh_vk_accounts = 44;
+    GetVersionRequest get_version = 45;
+    GenerateClientConfigRequest generate_client_config = 46;
+    GenerateKeypairRequest generate_keypair = 47;
+    CalculateMtuRequest calculate_mtu = 48;
+    CacheDnsRequest cache_dns = 49;
+    ProbeRequest probe = 50;
   }
 }
 
@@ -804,5 +950,13 @@ message Response {
     UpdateGroupResponse update_group = 46;
     DeleteGroupResponse delete_group = 47;
     GroupEvent group_event = 48;
+    DeleteVkAccountResponse delete_vk_account = 49;
+    RefreshVkAccountsResponse refresh_vk_accounts = 50;
+    GetVersionResponse get_version = 51;
+    GenerateClientConfigResponse generate_client_config = 52;
+    GenerateKeypairResponse generate_keypair = 53;
+    CalculateMtuResponse calculate_mtu = 54;
+    CacheDnsResponse cache_dns = 55;
+    ProbeResponse probe = 56;
   }
 }

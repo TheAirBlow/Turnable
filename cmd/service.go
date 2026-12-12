@@ -21,7 +21,6 @@ import (
 	"github.com/chzyer/readline"
 	"github.com/google/shlex"
 	"github.com/spf13/cobra"
-	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/flags"
 	"github.com/theairblow/turnable/pkg/platform/vk"
@@ -100,7 +99,9 @@ func newServiceClientCommand() *cobra.Command {
 // serviceServerMain runs the service server command
 func serviceServerMain(opts *serviceServerOptions) error {
 	if opts.verbose {
-		common.SetLogLevel(int(slog.LevelDebug))
+		if err := flags.Set("logging.min_level", "debug"); err != nil {
+			return err
+		}
 	}
 
 	_ = flags.Force("non_interactive", "true")
@@ -462,7 +463,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 		} else {
 			startWatcher(client)
 			if opts.command == "" {
-				fmt.Println("Successfully connected to", opts.serverAddr)
+				fmt.Println("Successfully connected to", opts.serverAddr+serviceVersionNote(client))
 			}
 
 			refreshIDs()
@@ -478,7 +479,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 		} else {
 			startWatcher(client)
 			if opts.command == "" {
-				fmt.Println("Successfully connected to", opts.unixSocket)
+				fmt.Println("Successfully connected to", opts.unixSocket+serviceVersionNote(client))
 			}
 
 			refreshIDs()
@@ -507,6 +508,14 @@ func serviceClientMain(opts *serviceClientOptions) error {
 		readline.PcItem("refresh-group"),
 		readline.PcItem("vk-accounts"),
 		readline.PcItem("vk-reorder"),
+		readline.PcItem("vk-delete"),
+		readline.PcItem("vk-refresh"),
+		readline.PcItem("version"),
+		readline.PcItem("generate-config"),
+		readline.PcItem("keygen"),
+		readline.PcItem("mtu"),
+		readline.PcItem("cache-dns"),
+		readline.PcItem("probe"),
 		readline.PcItem("list-providers"),
 		readline.PcItem("add-provider"),
 		readline.PcItem("get-provider", readline.PcItemDynamic(providerIDs)),
@@ -630,7 +639,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			clientMu.Unlock()
 
 			startWatcher(newClient)
-			fmt.Println("Successfully connected to", parts[2])
+			fmt.Println("Successfully connected to", parts[2]+serviceVersionNote(newClient))
 			refreshIDs()
 		case "disconnect":
 			clientMu.Lock()
@@ -747,6 +756,28 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				fmt.Printf("Group:    %s\n", detail.GroupId)
 			}
 
+			if detail.ServerId != "" {
+				fmt.Printf("Server:   %s\n", detail.ServerId)
+			}
+
+			if detail.ProviderUuid != "" {
+				fmt.Printf("Provider: %s\n", detail.ProviderUuid)
+			}
+
+			if detail.Info.Type == pb.InstanceType_INSTANCE_TYPE_CLIENT {
+				platformSpec := detail.PlatformId
+				if platformSpec == "" {
+					platformSpec = "@"
+				}
+				fmt.Printf("Platform: %s (force: %t)\n", platformSpec, detail.ForcePlatform)
+				if detail.Retries != nil {
+					fmt.Printf("Retries:  %d\n", *detail.Retries)
+				}
+				if detail.GroupId != "" {
+					fmt.Printf("Option:   %d\n", detail.SubscriptionOption)
+				}
+			}
+
 			fmt.Printf("Config:   %s\n", detail.Config)
 		case "start-server":
 			c := getClient()
@@ -805,10 +836,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			retriesStr, parts = extractOption(parts, "retries")
 			optionStr, parts := extractOption(parts, "option")
 			groupID, parts := extractOption(parts, "group")
-			groupName, parts := extractOption(parts, "group-name")
-			refreshStr, parts := extractOption(parts, "refresh")
 			forcePlatform, parts := extractFlag(parts, "force-platform")
-			noRefresh, parts := extractFlag(parts, "no-refresh")
 
 			var retries *int
 			if retriesStr != "" {
@@ -821,7 +849,12 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			if len(parts) < 3 {
-				fmt.Println("usage: start-client <config_json_or_url|@file> <listen_addr> [instance_id] [name] [autostart] [--server=<id>] [--platform=<id1,id2,@,...>] [--force-platform] [--retries=<n>] [--option=<n>] [--refresh=<minutes>] [--no-refresh] [--group=<id>] [--group-name=<name>]")
+				fmt.Println("usage: start-client <config_json_or_url|@file> <listen_addr> [instance_id] [name] [autostart] [--server=<id>] [--platform=<id1,!id2,@,...>] [--force-platform] [--retries=<n>] [--option=<n|name>] --group=<id>")
+				continue
+			}
+
+			if groupID == "" {
+				fmt.Println("--group is required, every client belongs to a group (see groups and create-group)")
 				continue
 			}
 
@@ -858,32 +891,17 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				PlatformId:    platformID,
 				ForcePlatform: forcePlatform,
 				GroupId:       groupID,
-				GroupName:     groupName,
 			}
 			if retries != nil {
 				n := int32(*retries)
 				req.Retries = &n
 			}
 			if optionStr != "" {
-				n, err := strconv.Atoi(optionStr)
-				if err != nil {
-					fmt.Println("Invalid --option value:", err)
-					continue
+				if n, err := strconv.Atoi(optionStr); err == nil {
+					req.SubscriptionOption = int32(n)
+				} else {
+					req.SubscriptionOptionName = optionStr
 				}
-				req.SubscriptionOption = int32(n)
-			}
-			if refreshStr != "" {
-				n, err := strconv.Atoi(refreshStr)
-				if err != nil {
-					fmt.Println("Invalid --refresh value:", err)
-					continue
-				}
-				m := int32(n)
-				req.SubscriptionRefreshMinutes = &m
-			}
-			if noRefresh {
-				off := false
-				req.SubscriptionAutoRefresh = &off
 			}
 
 			id, err := c.StartClientRequest(req)
@@ -945,7 +963,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			if len(parts) < 3 {
-				fmt.Println("usage: update-instance <id> [name=<name>] [autostart=<true/false>] [config=<config|@file>] [listen=<addr,addr>] [group=<id|none>]")
+				fmt.Println("usage: update-instance <id> [name=<name>] [autostart=<true/false>] [config=<config|@file>] [listen=<addr,addr>] [group=<id>] [platform=<spec>] [force-platform=<true/false>] [retries=<n|default>] [option=<n|name>] [server=<id>] [provider=<uuid>]")
 				continue
 			}
 
@@ -1046,7 +1064,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			if len(parts) < 3 {
-				fmt.Println("usage: update-group <id> [name=<name>] [auto-refresh=<true/false>] [refresh=<minutes>]")
+				fmt.Println("usage: update-group <id> [name=<name>] [auto-refresh=<true/false>] [refresh=<minutes>] [url=<subscription_url>]")
 				continue
 			}
 
@@ -1113,6 +1131,166 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			printVkAccounts(accounts)
+		case "vk-delete":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			if len(parts) < 2 {
+				fmt.Println("usage: vk-delete <account_id>")
+				continue
+			}
+
+			if err := c.DeleteVkAccount(parts[1]); err != nil {
+				fmt.Println("Failed to delete vk account:", err)
+				continue
+			}
+
+			fmt.Println("Deleted vk account:", parts[1])
+		case "vk-refresh":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			accounts, failed, err := c.RefreshVkAccounts(parts[1:])
+			if err != nil {
+				fmt.Println("Failed to refresh vk accounts:", err)
+				continue
+			}
+
+			for id, reason := range failed {
+				fmt.Printf("Account %s failed to refresh: %s\n", id, reason)
+			}
+			printVkAccounts(accounts)
+		case "version":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			v, err := c.Version()
+			if err != nil {
+				fmt.Println("Failed to get version:", err)
+				continue
+			}
+
+			fmt.Println("Service version:", v)
+		case "generate-config":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			var serverIDs []string
+			var serversStr string
+			serversStr, parts = extractOption(parts, "server")
+			if serversStr != "" {
+				serverIDs = splitAddrs(serversStr)
+			}
+			asJSON, parts := extractFlag(parts, "json")
+
+			if len(parts) < 2 {
+				fmt.Println("usage: generate-config <user_uuid> [route_id...] [--server=<id,id>] [--json]")
+				continue
+			}
+
+			cfg, err := c.GenerateClientConfig(parts[1], parts[2:], serverIDs, asJSON)
+			if err != nil {
+				fmt.Println("Failed to generate config:", err)
+				continue
+			}
+
+			fmt.Println(cfg)
+		case "keygen":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			pub, priv, err := c.GenerateKeypair()
+			if err != nil {
+				fmt.Println("Failed to generate keys:", err)
+				continue
+			}
+
+			fmt.Printf("priv_key=%s\npub_key=%s\n", priv, pub)
+		case "mtu":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			if len(parts) < 2 || len(parts) > 3 {
+				fmt.Println("usage: mtu [config|@file] <base_mtu>")
+				continue
+			}
+
+			base, err := strconv.Atoi(parts[len(parts)-1])
+			if err != nil {
+				fmt.Println("Invalid base MTU:", parts[len(parts)-1])
+				continue
+			}
+
+			configStr := ""
+			if len(parts) == 3 {
+				if configStr, err = loadConfig(parts[1]); err != nil {
+					fmt.Println("Failed to load config:", err)
+					continue
+				}
+			}
+
+			res, err := c.CalculateMTU(configStr, base)
+			if err != nil {
+				fmt.Println("Failed to calculate MTU:", err)
+				continue
+			}
+
+			printServiceMTU(res)
+		case "cache-dns":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			if err := c.CacheDNS(); err != nil {
+				fmt.Println("Failed to warm up the DNS cache:", err)
+				continue
+			}
+
+			fmt.Println("Warmed up the DNS cache")
+		case "probe":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			force, parts := extractFlag(parts, "force")
+			if len(parts) != 2 {
+				fmt.Println("usage: probe <services_file|@file> [--force]")
+				continue
+			}
+
+			text, err := loadConfig(parts[1])
+			if err != nil {
+				fmt.Println("Failed to load services:", err)
+				continue
+			}
+
+			results, err := c.Probe(&pb.ProbeRequest{Services: text, Force: force})
+			fmt.Print(results)
+			if err != nil {
+				fmt.Println("Probe failed:", err)
+			}
 		case "vk-reorder":
 			c := getClient()
 			if c == nil {
@@ -1656,11 +1834,12 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			fmt.Println("  list                                                       list all managed instances")
 			fmt.Println("  get <id>                                                   get full details + config for an instance")
 			fmt.Println("  start-server <config|@file> <provider_uuid> [id] [name] [autostart] [--server=<id>]   start a server instance")
-			fmt.Println("  start-client <config|@file> <listen_addr> [id] [name] [autostart] [--server=<id>] [--platform=<id1,id2,@,...>] [--force-platform] [--retries=<n>] [--option=<n>] [--refresh=<minutes>] [--no-refresh] [--group=<id>] [--group-name=<name>]   start a client instance, the config may be a subscription URL (it creates a group) and is left empty (use -) with --group of a subscription group")
+			fmt.Println("  start-client <config|@file> <listen_addr> [id] [name] [autostart] [--server=<id>] [--platform=<id1,!id2,@,...>] [--force-platform] [--retries=<n>] [--option=<n|name>] --group=<id>   start a client instance in a group, leave the config as - in a subscription group and pick its connection with --option")
 			fmt.Println("  stop <id> [keep]                                           stop and remove an instance, keep leaves it stopped")
 			fmt.Println("  delete-instance <id>                                       stop and remove an instance with its saved state")
 			fmt.Println("  restart <id>                                               restart an instance, also revives stopped and failed ones")
-			fmt.Println("  update-instance <id> [name=] [autostart=] [config=] [listen=]    change an instance, config and listen restart it")
+			fmt.Println("  update-instance <id> [name=] [autostart=] [config=] [listen=] [group=] [platform=] [force-platform=] [retries=] [option=] [server=] [provider=]")
+			fmt.Println("                                                             change an instance, everything but name, autostart, group and option restarts it")
 			fmt.Println()
 			fmt.Println("Subscriptions:")
 			fmt.Println("  fetch-subscription <url>       download a subscription and show what it offers, nothing is started")
@@ -1674,6 +1853,16 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			fmt.Println("VK Accounts:")
 			fmt.Println("  vk-accounts                       list VK accounts in the order they are tried")
 			fmt.Println("  vk-reorder <id> [id...]           move the listed accounts to the front in that order")
+			fmt.Println("  vk-delete <id>                    remove an account")
+			fmt.Println("  vk-refresh [id...]                refresh the listed accounts, all when none is given")
+			fmt.Println("  version                           print the service version")
+			fmt.Println()
+			fmt.Println("Tools:")
+			fmt.Println("  generate-config <user_uuid> [route_id...] [--server=<id,id>] [--json]   build a client config for a user out of the running servers")
+			fmt.Println("  keygen                            generate an ML-KEM-768 key pair")
+			fmt.Println("  mtu [config|@file] <base_mtu>     print the MTU left for tunneled traffic")
+			fmt.Println("  cache-dns                         warm up the DNS cache")
+			fmt.Println("  probe <services_file|@file> [--force]   check which services are reachable from the service, results are JSON lines")
 			fmt.Println()
 			fmt.Println("Provider Management:")
 			fmt.Println("  list-providers                                list all managed providers")
@@ -1854,10 +2043,37 @@ func parseInstanceUpdate(id string, args []string) (*pb.UpdateInstanceRequest, e
 		case "listen":
 			req.ListenAddrs = splitAddrs(v)
 		case "group":
-			if v == "none" {
-				v = ""
-			}
 			req.GroupId = &v
+		case "platform":
+			req.PlatformId = &v
+		case "force-platform":
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid force-platform %q", v)
+			}
+			req.ForcePlatform = &b
+		case "retries":
+			if v == "default" {
+				req.ResetRetries = true
+				break
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid retries %q", v)
+			}
+			m := int32(n)
+			req.Retries = &m
+		case "option":
+			if n, err := strconv.Atoi(v); err == nil {
+				m := int32(n)
+				req.SubscriptionOption = &m
+			} else {
+				req.SubscriptionOptionName = &v
+			}
+		case "server":
+			req.ServerId = &v
+		case "provider":
+			req.ProviderUuid = &v
 		default:
 			return nil, fmt.Errorf("unknown option %q", k)
 		}
@@ -1891,6 +2107,8 @@ func parseGroupUpdate(id string, args []string) (*pb.UpdateGroupRequest, error) 
 			}
 			m := int32(n)
 			req.SubscriptionRefreshMinutes = &m
+		case "url":
+			req.SubscriptionUrl = &v
 		default:
 			return nil, fmt.Errorf("unknown option %q", k)
 		}
@@ -1923,4 +2141,33 @@ func parseProviderUpdate(uuid string, args []string) (*pb.UpdateProviderRequest,
 	}
 
 	return req, nil
+}
+
+// printServiceMTU prints each report's breakdown and the worst case across them
+func printServiceMTU(res *pb.CalculateMtuResponse) {
+	for i, r := range res.Reports {
+		if i > 0 {
+			fmt.Println()
+		}
+		if r.ServerId != "" {
+			fmt.Printf("%s / %s\n", r.ServerId, r.PlatformId)
+		}
+		fmt.Printf("  %-18s %5d\n", "link", r.LinkMtu)
+		for _, l := range r.Layers {
+			fmt.Printf("  %-18s %5s\n", l.Name, "-"+strconv.Itoa(int(l.Overhead)))
+		}
+		fmt.Printf("  %s\n  %-18s %5d\n", strings.Repeat("-", 24), "datagram", r.Datagram)
+	}
+
+	fmt.Println()
+	fmt.Printf("Largest datagram: %d\n", res.Datagram)
+	fmt.Printf("WireGuard MTU: %d\n", res.WireguardMtu)
+}
+
+// serviceVersionNote describes the version a service announced, empty when it did not say
+func serviceVersionNote(c *service.Client) string {
+	if v := c.ServerVersion(); v != "" {
+		return " (service version " + v + ")"
+	}
+	return ""
 }

@@ -90,8 +90,14 @@ func TestFind(t *testing.T) {
 	if _, i, ok := s.Find("b", 0); !ok || i != 1 {
 		t.Fatalf("by name = %d, %v", i, ok)
 	}
-	if _, i, ok := s.Find("gone", 0); !ok || i != 0 {
+	if _, _, ok := s.Find("gone", 0); ok {
+		t.Fatal("a missing name was replaced by the option at its old index")
+	}
+	if _, i, ok := (&Subscription{Options: []Option{{}, {}}}).Find("", 1); !ok || i != 1 {
 		t.Fatalf("by index = %d, %v", i, ok)
+	}
+	if _, i, ok := (&Subscription{Options: []Option{{Name: "x"}, {Name: "x"}}}).Find("x", 1); !ok || i != 1 {
+		t.Fatalf("duplicate names = %d, %v", i, ok)
 	}
 	if _, _, ok := s.Find("", 5); ok {
 		t.Fatal("an out of range index was found")

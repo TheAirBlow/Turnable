@@ -116,20 +116,34 @@ func (s *Server) kick(req *pb.KickRequest) *pb.KickResponse {
 
 // kickProviderUser closes the tunnels of a user on every running server instance using the provider
 func (s *Server) kickProviderUser(providerUUID, userUUID string) {
+	for _, srv := range s.providerEngines(providerUUID) {
+		if n := srv.KickUser(userUUID); n > 0 {
+			s.log.Info("closed tunnels of a user who lost access", "provider", providerUUID, "user", userUUID, "tunnels", n)
+		}
+	}
+}
+
+// kickProviderUserRoutes closes the tunnels of a user on the given routes on every running server instance using the provider
+func (s *Server) kickProviderUserRoutes(providerUUID, userUUID string, routes map[string]bool) {
+	for _, srv := range s.providerEngines(providerUUID) {
+		if n := srv.KickUserRoutes(userUUID, routes); n > 0 {
+			s.log.Info("closed tunnels of a user on routes they lost", "provider", providerUUID, "user", userUUID, "tunnels", n)
+		}
+	}
+}
+
+// providerEngines lists the server engines running on a provider
+func (s *Server) providerEngines(providerUUID string) []*engine.TurnableServer {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	var servers []*engine.TurnableServer
 	for _, inst := range s.instances {
 		if inst.server != nil && inst.ProviderUUID == providerUUID {
 			servers = append(servers, inst.server)
 		}
 	}
-	s.mu.RUnlock()
-
-	for _, srv := range servers {
-		if n := srv.KickUser(userUUID); n > 0 {
-			s.log.Info("closed tunnels of a deleted user", "provider", providerUUID, "user", userUUID, "tunnels", n)
-		}
-	}
+	return servers
 }
 
 // forwardSessionEvents broadcasts the tunnel events of a server instance until it stops
@@ -180,10 +194,10 @@ func usageToProto(u engine.Usage) *pb.Usage {
 func isReadOnlyRequest(req *pb.Request) bool {
 	switch p := req.Payload.(type) {
 	case *pb.Request_ListInstances, *pb.Request_GetInstance, *pb.Request_ValidateServerConfig,
-		*pb.Request_ValidateClientConfig, *pb.Request_ConvertClientConfig, *pb.Request_GetProvider,
+		*pb.Request_ValidateClientConfig, *pb.Request_ConvertClientConfig, *pb.Request_CalculateMtu, *pb.Request_GetProvider,
 		*pb.Request_ListProviders, *pb.Request_ValidateProviderConfig, *pb.Request_ListProviderRoutes,
 		*pb.Request_ListProviderUsers, *pb.Request_ListSessions, *pb.Request_ListFlags,
-		*pb.Request_FetchSubscription, *pb.Request_ListVkAccounts, *pb.Request_ListGroups:
+		*pb.Request_ListVkAccounts, *pb.Request_ListGroups, *pb.Request_GetVersion:
 		return true
 	case *pb.Request_GetStats:
 		return !p.GetStats.Collect

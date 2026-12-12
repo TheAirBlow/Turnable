@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -76,11 +77,15 @@ type RefreshResult struct {
 	Error   error   // non-nil if the refresh failed
 }
 
-// RefreshAll refreshes the cookie chain of every stored account that needs it, regardless of staleness
-func RefreshAll(ctx context.Context) ([]RefreshResult, error) {
+// RefreshAll refreshes the cookie chain of the stored accounts regardless of staleness, only the listed ones when ids is not empty
+func RefreshAll(ctx context.Context, ids ...string) ([]RefreshResult, error) {
 	accounts, err := ListAccounts()
 	if err != nil {
 		return nil, err
+	}
+
+	if len(ids) > 0 {
+		accounts = slices.DeleteFunc(accounts, func(a Account) bool { return !slices.Contains(ids, a.ID) })
 	}
 
 	h := &Handler{}

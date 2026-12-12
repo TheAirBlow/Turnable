@@ -97,7 +97,7 @@ const (
 
 // classifyReconnectError decides the retry strategy for a failed connection attempt
 func classifyReconnectError(err error) reconnectAction {
-	if errors.Is(err, ErrFatal) {
+	if errors.Is(err, ErrFatal) || errors.Is(err, ErrQuitAfterAuth) {
 		return reconnectFatal
 	}
 	if isTransientNetworkError(err) {
@@ -133,6 +133,9 @@ func isTransientNetworkError(err error) bool {
 	return false
 }
 
+// ReasonInitialConnect is the reason of the first connection attempt of a handler
+const ReasonInitialConnect = "initial connect"
+
 // RunReconnectLoop retries connect in the background until it succeeds or gives up
 func RunReconnectLoop(ctx context.Context, log *slog.Logger, reconnecting *atomic.Bool, events *EventStream, reason string, maxRetries int, connect func() error) {
 	if log == nil {
@@ -144,7 +147,7 @@ func RunReconnectLoop(ctx context.Context, log *slog.Logger, reconnecting *atomi
 
 	go func() {
 		defer reconnecting.Store(false)
-		if reason == "initial connect" {
+		if reason == ReasonInitialConnect {
 			log.Debug("starting reconnect", "reason", reason)
 		} else {
 			log.Info("starting reconnect", "reason", reason)

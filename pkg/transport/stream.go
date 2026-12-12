@@ -18,6 +18,7 @@ const (
 	sendQueueDelay = 150 * time.Millisecond // queueing delay the unsent data of all streams may add
 	datagramBuffer = 512                    // received datagrams waiting to be read
 	heldMax        = 1024                   // out-of-order datagrams held before forcing a flush
+	maxStreams     = 4096                   // streams the remote side may have open at once
 )
 
 // ErrReset is returned by operations on a stream the remote side aborted
@@ -36,6 +37,7 @@ type Stream struct {
 	sendOff uint64 // stream offset of unsent[0]
 	peerMax uint64 // highest offset the peer accepts
 	closed  bool   // closed locally
+	wclosed bool   // sending finished, the stream can still be read
 	finSent bool
 
 	// reliable receive side
@@ -129,6 +131,12 @@ func (c *Conn) stream(id uint32, route byte, dgram bool) *Stream {
 	if _, closed := c.gone[id]; closed {
 		return nil
 	}
+	if len(c.streams) >= maxStreams {
+		c.log.Warn("too many streams, resetting stream", "stream", id)
+		c.ctrl = append(c.ctrl, frame{typ: frameReset, stream: id})
+		c.notify()
+		return nil
+	}
 	st := c.newStream(id, route, dgram)
 	select {
 	case c.accept <- st:
@@ -177,13 +185,13 @@ func (st *Stream) sendable() bool {
 	if len(st.unsent) > 0 && st.sendOff < st.peerMax {
 		return true
 	}
-	return st.closed && !st.finSent
+	return (st.closed || st.wclosed) && !st.finSent
 }
 
 // nextFrame takes up to n bytes of unsent data as a frame
 func (st *Stream) nextFrame(n int) (frame, bool) {
 	allowed := int(min(uint64(n), st.peerMax-min(st.sendOff, st.peerMax), uint64(len(st.unsent))))
-	fin := st.closed && allowed == len(st.unsent)
+	fin := (st.closed || st.wclosed) && allowed == len(st.unsent)
 	if allowed == 0 && !fin {
 		return frame{}, false
 	}
@@ -201,6 +209,12 @@ func (st *Stream) nextFrame(n int) (frame, bool) {
 
 // onData stores received stream data and makes the in-order prefix readable
 func (st *Stream) onData(off uint64, data []byte, fin bool) {
+	if off+uint64(len(data)) > st.advertised {
+		// the remote side sent past the window it was given
+		st.c.resetStream(st)
+		return
+	}
+
 	if fin {
 		st.finAt = int64(off) + int64(len(data))
 	}
@@ -371,7 +385,7 @@ func (st *Stream) Write(p []byte) (int, error) {
 	if st.reset {
 		return 0, ErrReset
 	}
-	if st.closed {
+	if st.closed || st.wclosed {
 		return 0, net.ErrClosed
 	}
 
@@ -394,13 +408,13 @@ func (st *Stream) Write(p []byte) (int, error) {
 
 	written := 0
 	for written < len(p) {
-		for len(st.unsent) >= c.streamBuffer() && !st.reset && !st.closed {
+		for len(st.unsent) >= c.streamBuffer() && !st.reset && !st.closed && !st.wclosed {
 			st.cond.Wait()
 		}
 		if st.reset {
 			return written, ErrReset
 		}
-		if st.closed {
+		if st.closed || st.wclosed {
 			return written, net.ErrClosed
 		}
 		n := min(len(p)-written, c.streamBuffer()-len(st.unsent))
@@ -450,6 +464,25 @@ func (st *Stream) Close() error {
 		return nil
 	}
 	st.maybeDone()
+	st.cond.Broadcast()
+	c.notify()
+	return nil
+}
+
+// CloseWrite finishes the sending side while the stream stays readable until the remote side finishes too
+func (st *Stream) CloseWrite() error {
+	c := st.c
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if st.dgram {
+		return errors.New("datagram channels have no half-close")
+	}
+	if st.closed || st.wclosed || st.reset {
+		return nil
+	}
+
+	st.wclosed = true
 	st.cond.Broadcast()
 	c.notify()
 	return nil

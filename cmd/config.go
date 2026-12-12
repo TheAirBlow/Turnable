@@ -219,13 +219,10 @@ func printClientConfig(cfg *config.ClientConfig, asJSON bool) error {
 
 // serverMain runs the keygen command
 func keygenMain(opts *configKeygenOptions) error {
-	dk, err := mlkem.GenerateKey768()
+	pub, priv, err := config.GenerateKeyPair()
 	if err != nil {
 		return err
 	}
-
-	priv := base64.StdEncoding.EncodeToString(dk.Bytes())
-	pub := base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes())
 
 	if opts.json {
 		payload := map[string]string{
@@ -482,7 +479,7 @@ func bootstrapServerMain(opts *configBootstrapOptions) error {
 		return fmt.Errorf("serialize config: %w", err)
 	}
 
-	if err := os.WriteFile(opts.output, outJSON, 0o640); err != nil {
+	if err := os.WriteFile(opts.output, outJSON, 0o600); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
 
@@ -741,7 +738,7 @@ func bootstrapServiceMain(opts *configBootstrapOptions) error {
 		outPath = "service.json"
 	}
 
-	if err := os.WriteFile(outPath, []byte(outJSON), 0o640); err != nil {
+	if err := os.WriteFile(outPath, []byte(outJSON), 0o600); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
 

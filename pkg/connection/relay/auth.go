@@ -92,9 +92,6 @@ func (D *Handler) authorize(s *signal.Session, _ *signal.Link, body []byte) ([]b
 	info := &sessionInfo{purpose: req.Purpose, platform: req.Platform, user: user}
 	switch req.Purpose {
 	case purposeSignaling:
-		if !entry.SignalingOnly {
-			return nil, fmt.Errorf("platform %s is not a signaling platform", req.Platform)
-		}
 		s.HandleRequest(signal.NSExtSignal, extSignalRelay, func(_ *signal.Link, body []byte) ([]byte, error) {
 			return D.relayExternalSignaling(user, body)
 		})
@@ -120,6 +117,45 @@ func (D *Handler) accessibleEntry(user *providers.User, entryID string) (config.
 		return entry, fmt.Errorf("user %s is not authorized for platform %s", user.UUID, entryID)
 	}
 	return entry, nil
+}
+
+// errRevoked marks a session whose user or platform access is gone
+var errRevoked = errors.New("session is no longer authorized")
+
+// recheck returns the current user of a session, or errRevoked when they are gone or lost the session's platform
+func (D *Handler) recheck(info *sessionInfo) (*providers.User, error) {
+	user, err := D.provider.GetUser(info.user.UUID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errRevoked, err)
+	}
+	if _, err := D.accessibleEntry(user, info.platform); err != nil {
+		return nil, fmt.Errorf("%w: %v", errRevoked, err)
+	}
+	return user, nil
+}
+
+// authorizeStream rechecks the access behind a stream and returns the current user and the session's routes with the opened one refreshed
+func (D *Handler) authorizeStream(info *sessionInfo, idx byte) (*providers.User, []providers.Route, error) {
+	user, err := D.recheck(info)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	granted := info.routes[idx]
+	route, err := D.provider.GetRoute(granted.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to resolve route %q: %w", granted.ID, err)
+	}
+	if !user.Routes.Allows(route.ID, route.Public) {
+		return nil, nil, fmt.Errorf("user %s is not authorized for route %s", user.UUID, route.ID)
+	}
+	if route.Socket != granted.Socket {
+		return nil, nil, fmt.Errorf("route %s changed its socket from %s to %s", route.ID, granted.Socket, route.Socket)
+	}
+
+	routes := slices.Clone(info.routes)
+	routes[idx] = *route
+	return user, routes, nil
 }
 
 // authorizeRoutes resolves the requested routes and checks the user may use each of them

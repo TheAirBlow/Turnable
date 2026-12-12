@@ -131,9 +131,12 @@ func Fetch(ctx context.Context, rawURL string, mode Mode) (*Subscription, error)
 		return nil, fmt.Errorf("failed to fetch subscription: %s", resp.Status)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read subscription: %w", err)
+	}
+	if len(body) > maxBody {
+		return nil, fmt.Errorf("subscription is larger than %d bytes", maxBody)
 	}
 
 	sub := &Subscription{Info: parseHeaders(rawURL, resp.Header)}
@@ -145,14 +148,24 @@ func Fetch(ctx context.Context, rawURL string, mode Mode) (*Subscription, error)
 	return sub, nil
 }
 
-// Find returns the option called name, falling back to the one at index
+// Find returns the option called name, preferring the one at index when several share the name.
+// An option without a name is found by its index alone, a named one that is gone is not replaced by another.
 func (s *Subscription) Find(name string, index int) (Option, int, bool) {
 	if name != "" {
+		first := -1
 		for i, opt := range s.Options {
-			if opt.Name == name {
+			switch {
+			case opt.Name != name:
+			case i == index:
 				return opt, i, true
+			case first < 0:
+				first = i
 			}
 		}
+		if first >= 0 {
+			return s.Options[first], first, true
+		}
+		return Option{}, 0, false
 	}
 
 	if index >= 0 && index < len(s.Options) {

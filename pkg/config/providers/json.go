@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"sync"
+
+	"github.com/theairblow/turnable/pkg/common"
 )
 
 // JSONProvider represents a Provider from a JSON file
@@ -82,7 +84,7 @@ func (j *JSONProvider) save() error {
 		return fmt.Errorf("marshal json provider data: %w", err)
 	}
 
-	if err := os.WriteFile(j.path, b, 0o640); err != nil {
+	if err := common.WriteFileAtomic(j.path, b, 0o640); err != nil {
 		return fmt.Errorf("write json provider file: %w", err)
 	}
 

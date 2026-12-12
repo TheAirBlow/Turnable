@@ -1,6 +1,7 @@
 package signal
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/mlkem"
@@ -21,6 +22,9 @@ import (
 // Server-side timeouts
 const (
 	authTimeout = 30 * time.Second // an unauthorized session is dropped after this
+
+	maxPendingSessions = 1024 // sessions waiting for authorization at once, further ones are refused
+	maxKeyAttempts     = 16   // distinct key packets one peer may send before it is dropped
 
 	// DefaultGrace is how long a server session without links waits for a client to rejoin
 	DefaultGrace = time.Minute
@@ -213,6 +217,7 @@ type Hub struct {
 
 	mu       sync.Mutex
 	sessions map[uint64]*Session
+	pending  int // sessions that are not authorized yet
 	accepted chan *Session
 	closed   chan struct{}
 	once     sync.Once
@@ -277,6 +282,8 @@ func (h *Hub) Serve(p peer.Peer) {
 
 	var ch *channel
 	var sharedKey []byte
+	var lastKey []byte
+	keyAttempts := 0
 	var s *Session
 	var l *Link
 	buf := make([]byte, 65536)
@@ -301,6 +308,18 @@ func (h *Hub) Serve(p peer.Peer) {
 			continue
 		}
 		if hdr.sessionID == 0 {
+			// the client resends its key packet until it hears back, only a new one costs a decapsulation
+			if len(pkt) > headerSize && pkt[headerSize] == kindKey {
+				body := pkt[headerSize+1:]
+				if bytes.Equal(body, lastKey) {
+					continue
+				}
+				if keyAttempts++; keyAttempts > maxKeyAttempts {
+					_ = p.Close()
+					return
+				}
+				lastKey = append(lastKey[:0], body...)
+			}
 			if c, key := h.preKey(p, pkt, nonce); c != nil && (ch == nil || ch.id != c.id) {
 				ch, sharedKey = c, key
 			}
@@ -350,7 +369,9 @@ func (h *Hub) handshake(p peer.Peer, ch *channel, sharedKey []byte, hdr header, 
 	var err error
 	switch id {
 	case coreAuth:
-		s = h.session(ch, sharedKey)
+		if s = h.session(ch, sharedKey); s == nil {
+			return nil, nil
+		}
 		l, err = s.addLink(p, ch, true)
 	case coreResume:
 		if s, err = h.resumable(ch, payload[4:]); err != nil {
@@ -395,10 +416,22 @@ func (h *Hub) session(ch *channel, sharedKey []byte) *Session {
 		return s
 	}
 
+	if h.pending >= maxPendingSessions {
+		h.log.Warn("too many sessions waiting for authorization, refusing one")
+		return nil
+	}
+	h.pending++
+
 	id := ch.id
 	s := newSession(sharedKey, ch, false, h.log)
 	s.linger = h.grace
+	release := sync.OnceFunc(func() {
+		h.mu.Lock()
+		h.pending--
+		h.mu.Unlock()
+	})
 	s.onClose = func() {
+		release()
 		h.mu.Lock()
 		delete(h.sessions, id)
 		h.mu.Unlock()
@@ -416,6 +449,7 @@ func (h *Hub) session(ch *channel, sharedKey []byte) *Session {
 			return nil, err
 		}
 		if authed.CompareAndSwap(false, true) {
+			release()
 			select {
 			case h.accepted <- s:
 			case <-h.closed:

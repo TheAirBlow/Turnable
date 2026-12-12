@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -86,7 +85,7 @@ func (D *Handler) Connect(target *config.ClientTarget) (<-chan connection.Connec
 	D.events = connection.NewEventStream()
 	D.incoming = make(chan []byte, 1024)
 
-	connection.RunReconnectLoop(D.ctx, D.logger(), &D.reconnect, D.events, "initial connect", target.Retries(), D.open)
+	connection.RunReconnectLoop(D.ctx, D.logger(), &D.reconnect, D.events, connection.ReasonInitialConnect, target.Retries(), D.open)
 	return D.events.Chan(), nil
 }
 
@@ -117,8 +116,9 @@ func (D *Handler) open() error {
 		return err
 	}
 	if connection.QuitAfterAuth() {
-		D.logger().Info("quit_after_auth set, quitting...")
-		os.Exit(0)
+		D.logger().Info("quit_after_auth set, disconnecting")
+		_ = plat.Close()
+		return connection.ErrQuitAfterAuth
 	}
 
 	if err := D.addPeer(plat); err != nil {

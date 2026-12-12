@@ -39,6 +39,9 @@ type Def struct {
 	Kind        Kind   // the value's strong type
 	Default     string // default value in its string form
 	Description string // one line shown by the flags command
+
+	Validate func(string) error // Rejects a value Set would otherwise accept, nil to accept any
+	Apply    func(string)       // Called with the new value whenever it changes, nil for none
 }
 
 // EnvName returns the environment variable a flag's value may also come from
@@ -55,6 +58,7 @@ type entry struct {
 
 var (
 	mu      sync.RWMutex          // guards entries
+	setMu   sync.Mutex            // serializes changes, so Apply sees values in the order they were stored
 	entries = map[string]*entry{} // registered flags by key
 )
 
@@ -70,11 +74,18 @@ func Register(def Def) {
 		panic(fmt.Sprintf("flags: duplicate flag %q", def.Key))
 	}
 
-	if _, err := parse(def.Kind, def.Default); err != nil {
+	parsed, err := parse(def.Kind, def.Default)
+	if err == nil && def.Validate != nil {
+		err = def.Validate(parsed)
+	}
+	if err != nil {
 		panic(fmt.Sprintf("flags: %q has an invalid default %q: %v", def.Key, def.Default, err))
 	}
 
 	entries[def.Key] = &entry{def: def, cur: def.Default}
+	if def.Apply != nil {
+		def.Apply(def.Default)
+	}
 }
 
 // Exists reports whether key is a registered flag
@@ -115,43 +126,62 @@ func get(key string) string {
 
 // Set parses raw as key's registered type and stores it, refusing a key Force locked
 func Set(key, raw string) error {
-	mu.Lock()
-	defer mu.Unlock()
+	setMu.Lock()
+	defer setMu.Unlock()
 
+	mu.Lock()
 	e, ok := entries[key]
 	if !ok {
+		mu.Unlock()
 		return fmt.Errorf("unknown flag %q", key)
 	}
 	if e.locked {
+		mu.Unlock()
 		return fmt.Errorf("flag %q cannot be overridden", key)
 	}
 
-	parsed, err := parse(e.def.Kind, raw)
+	parsed, err := e.parse(raw)
 	if err != nil {
+		mu.Unlock()
 		return fmt.Errorf("flag %s: %w", key, err)
 	}
 
+	changed := e.cur != parsed
 	e.cur = parsed
+	mu.Unlock()
+
+	if changed && e.def.Apply != nil {
+		e.def.Apply(parsed)
+	}
 	return nil
 }
 
 // Force sets a flag and locks it against Set until Unlock
 func Force(key, raw string) error {
-	mu.Lock()
-	defer mu.Unlock()
+	setMu.Lock()
+	defer setMu.Unlock()
 
+	mu.Lock()
 	e, ok := entries[key]
 	if !ok {
+		mu.Unlock()
 		return fmt.Errorf("unknown flag %q", key)
 	}
 
-	parsed, err := parse(e.def.Kind, raw)
+	parsed, err := e.parse(raw)
 	if err != nil {
+		mu.Unlock()
 		return fmt.Errorf("flag %s: %w", key, err)
 	}
 
+	changed := e.cur != parsed
 	e.cur = parsed
 	e.locked = true
+	mu.Unlock()
+
+	if changed && e.def.Apply != nil {
+		e.def.Apply(parsed)
+	}
 	return nil
 }
 
@@ -170,6 +200,15 @@ func Locked(key string) bool {
 	defer mu.RUnlock()
 	e, ok := entries[key]
 	return ok && e.locked
+}
+
+// parse validates and normalizes raw for the entry's kind and checker
+func (e *entry) parse(raw string) (string, error) {
+	parsed, err := parse(e.def.Kind, raw)
+	if err == nil && e.def.Validate != nil {
+		err = e.def.Validate(parsed)
+	}
+	return parsed, err
 }
 
 // parse validates and normalizes raw for kind
@@ -194,23 +233,34 @@ func parse(kind Kind, raw string) (string, error) {
 
 // LoadEnv applies flags set in the environment, returning an error for each unparsable one
 func LoadEnv() []error {
-	mu.Lock()
-	defer mu.Unlock()
+	setMu.Lock()
+	defer setMu.Unlock()
 
+	mu.Lock()
 	var errs []error
+	var applies []func()
 	for key, e := range entries {
 		raw, ok := os.LookupEnv(EnvName(key))
 		if !ok {
 			continue
 		}
 
-		parsed, err := parse(e.def.Kind, raw)
+		parsed, err := e.parse(raw)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("env %s: %w", EnvName(key), err))
 			continue
 		}
 
+		if e.cur != parsed && e.def.Apply != nil {
+			apply := e.def.Apply
+			applies = append(applies, func() { apply(parsed) })
+		}
 		e.cur = parsed
+	}
+	mu.Unlock()
+
+	for _, apply := range applies {
+		apply()
 	}
 
 	return errs

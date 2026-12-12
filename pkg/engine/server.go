@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,8 +23,9 @@ type TurnableServer struct {
 	Config   *config.ServerConfig // Server config
 	Provider providers.Provider   // User and route provider
 
-	running atomic.Bool        // the server is running
-	handler connection.Handler // connection handler
+	running   atomic.Bool        // the server is running
+	handlerMu sync.RWMutex       // guards handler
+	handler   connection.Handler // connection handler
 
 	ctx    context.Context    // lives as long as the server
 	cancel context.CancelFunc // cancels ctx
@@ -90,7 +92,9 @@ func (s *TurnableServer) Start() error {
 		return fmt.Errorf("start handler: %w", err)
 	}
 
+	s.handlerMu.Lock()
 	s.handler = connHandler
+	s.handlerMu.Unlock()
 
 	go s.acceptClients(connHandler, socket)
 	go s.reportActivity()
@@ -134,8 +138,11 @@ func (s *TurnableServer) Stop() error {
 	s.cancel()
 
 	var err error
-	if s.handler != nil {
-		err = s.handler.Stop()
+	s.handlerMu.RLock()
+	h := s.handler
+	s.handlerMu.RUnlock()
+	if h != nil {
+		err = h.Stop()
 	}
 
 	if s.Provider != nil {
@@ -164,6 +171,17 @@ func (s *TurnableServer) acceptClients(handler connection.Handler, socket Socket
 	}
 }
 
+// mayUse reports whether a user may currently use a route
+func (s *TurnableServer) mayUse(uuid, routeID string) bool {
+	user, err := s.Provider.GetUser(uuid)
+	if err != nil {
+		return false
+	}
+
+	route, err := s.Provider.GetRoute(routeID)
+	return err == nil && user.Routes.Allows(route.ID, route.Public)
+}
+
 // handleClient dials the backend route and pipes the client's channel through it
 func (s *TurnableServer) handleClient(client connection.ServerClient, socket SocketHandler) {
 	if int(client.RouteIdx) >= len(client.Routes) {
@@ -186,5 +204,12 @@ func (s *TurnableServer) handleClient(client connection.ServerClient, socket Soc
 	s.log.Debug("piping client to route", "addr", client.Address, "route", route.ID, "session", client.SessionUUID)
 	ch := s.tr.open(client.User.UUID, client.SessionUUID, route.ID, client.Address, func() { _ = client.Conn.Close() })
 	defer s.tr.done(ch)
+
+	// Access revoked while the route was being dialed would have missed the kick, as the tunnel was not registered yet
+	if !s.mayUse(client.User.UUID, route.ID) {
+		s.log.Info("closing tunnel of a user who lost access", "user", client.User.UUID, "route", route.ID)
+		_ = client.Conn.Close()
+		return
+	}
 	pipeStreams(&countConn{Conn: client.Conn, ch: ch}, routeIO)
 }

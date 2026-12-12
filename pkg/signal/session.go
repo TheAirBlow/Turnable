@@ -103,18 +103,26 @@ type Session struct {
 	requests map[uint32]chan reqResult // pending requests by request ID
 	nextReq  atomic.Uint32
 	reqNS    map[uint16]RequestHandler // request handlers by namespace<<8|id
-	answered map[uint32][]byte         // recent responses by remote request ID, resent on duplicates
+	answered map[answerKey][]byte      // recent responses by remote request, resent on duplicates
 
 	// Values the server attaches after authorization
 	Values sync.Map
 
 	linger      time.Duration // how long a session without links survives, 0 for forever
 	lingerTimer *time.Timer   // closes the session once it stays without links for linger
+	expired     bool          // the linger ran out, the session takes no more links
 
 	done      chan struct{}
 	closeOnce sync.Once
 	onClose   func()
 	log       *slog.Logger
+}
+
+// answerKey identifies a request the remote side made
+type answerKey struct {
+	reqID uint32 // Request ID
+	ns    byte   // Namespace
+	id    byte   // Packet ID
 }
 
 // reqResult is the outcome of a request
@@ -132,7 +140,7 @@ func newSession(sharedKey []byte, ch *channel, client bool, log *slog.Logger) *S
 		links:    map[int]*Link{},
 		requests: map[uint32]chan reqResult{},
 		reqNS:    map[uint16]RequestHandler{},
-		answered: map[uint32][]byte{},
+		answered: map[answerKey][]byte{},
 		done:     make(chan struct{}),
 		log:      log,
 	}
@@ -213,6 +221,10 @@ func (s *Session) addLink(p peer.Peer, ch *channel, primary bool) (*Link, error)
 		return nil, ErrSessionClosed
 	default:
 	}
+	if s.expired {
+		s.mu.Unlock()
+		return nil, ErrSessionClosed
+	}
 	l := &Link{ID: s.nextLink, Primary: primary, Peer: p, s: s, ch: ch}
 	s.nextLink++
 	s.links[l.ID] = l
@@ -248,7 +260,11 @@ func (s *Session) removeLink(l *Link) {
 				s.lingerTimer.Stop()
 			}
 			s.lingerTimer = time.AfterFunc(s.linger, func() {
-				if len(s.Links()) == 0 {
+				s.mu.Lock()
+				s.expired = len(s.links) == 0
+				expired := s.expired
+				s.mu.Unlock()
+				if expired {
 					s.closeLocal()
 				}
 			})
@@ -373,7 +389,7 @@ func (s *Session) requestDispatcher(ns byte) Handler {
 			return
 		}
 
-		key := reqID ^ uint32(ns)<<24 ^ uint32(id)<<16
+		key := answerKey{reqID, ns, id}
 		s.mu.Lock()
 		cached, seen := s.answered[key]
 		h := s.reqNS[uint16(ns)<<8|uint16(id)]

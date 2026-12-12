@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+
+	"github.com/google/uuid"
 )
 
 // storeData is the serialized form of a provider's routes and users
@@ -17,6 +19,14 @@ type store struct {
 	mu     sync.RWMutex     // guards routes and users
 	routes map[string]Route // Routes by ID
 	users  map[string]User  // Users by UUID
+}
+
+// canonicalUUID returns the lowercase hyphenated form of a UUID, anything else as it is
+func canonicalUUID(s string) string {
+	if u, err := uuid.Parse(s); err == nil {
+		return u.String()
+	}
+	return s
 }
 
 // load replaces the contents with the routes and users parsed from data
@@ -41,11 +51,11 @@ func (s *store) load(data []byte) error {
 
 	users := make(map[string]User, len(parsed.Users))
 	for id, user := range parsed.Users {
-		user.UUID = id
+		user.UUID = canonicalUUID(id)
 		if err := user.Validate(); err != nil {
 			return fmt.Errorf("user %s is invalid: %w", id, err)
 		}
-		users[id] = user
+		users[user.UUID] = user
 	}
 
 	s.mu.Lock()
@@ -89,7 +99,7 @@ func (s *store) GetUser(uuid string) (*User, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	user, ok := s.users[uuid]
+	user, ok := s.users[canonicalUUID(uuid)]
 	if !ok {
 		return nil, fmt.Errorf("user '%s' not found", uuid)
 	}
@@ -153,7 +163,9 @@ func (s *store) addUser(user *User) error {
 		return fmt.Errorf("user cannot be nil")
 	}
 
-	if err := user.Validate(); err != nil {
+	checked := *user
+	checked.UUID = canonicalUUID(user.UUID)
+	if err := checked.Validate(); err != nil {
 		return err
 	}
 
@@ -162,7 +174,7 @@ func (s *store) addUser(user *User) error {
 	if s.users == nil {
 		s.users = map[string]User{}
 	}
-	s.users[user.UUID] = *user
+	s.users[checked.UUID] = checked
 	return nil
 }
 
@@ -192,6 +204,7 @@ func (s *store) deleteUser(uuid string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	uuid = canonicalUUID(uuid)
 	if _, ok := s.users[uuid]; !ok {
 		return fmt.Errorf("user '%s' not found", uuid)
 	}

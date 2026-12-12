@@ -23,35 +23,35 @@ Without `-o` the client prints the title, traffic, expiry, links and announcemen
 The subscription is fetched once at start, so restart the client to pick up changes. `config mtu` takes the same `-o` flag.
 
 ### Service mode
-Service mode has no groups unless you create them. A group is a named set of client instances. A group of type `subscription` is a group that follows a subscription: its members each run one of the subscription's connections, and the group holds the metadata and the refresh settings, so the subscription is fetched once for all of them.
+Every client instance belongs to a group, a named set of client instances. A group is either a plain group or a subscription group. Members of a subscription group each run one of the subscription's connections, and the group holds the metadata and the refresh settings, so the subscription is fetched once for all of them. Clients without a group in an older state file move to a plain group with the ID `default` when the service starts.
 
-There are three ways to get a subscription group:
+Create a group first, then start clients into it:
 
 ```
-start-client https://panel.example/sub/<token> 127.0.0.1:8001 my-id "My VPN" true --option=1 --refresh=15
-create-group "My plan" https://panel.example/sub/<token>
-start-client - 127.0.0.1:8002 other-id "Second" true --group=<group id> --option=0
+create-group "My plan" https://panel.example/sub/<token> --refresh=15
+start-client - 127.0.0.1:8001 my-id "My VPN" true --group=<group id> --option=1
+start-client <config|@file> 127.0.0.1:8002 other-id "Other" true --group=<plain group id>
 ```
 
-- Starting a client from a subscription URL creates a group for it and puts the new instance in it. `--group-name` names the group, and the subscription title is used when it is missing.
-- `create-group` with a URL creates the group with no members. Members join by being started with `--group=<id>` and an empty config (`-` in the CLI), and `--option` picks their connection. A group can have several members, also on the same connection.
-- Instances join a plain group the same way, with a config of their own, or later with `update-instance <id> group=<id>`. `group=none` takes an instance out of its group. Only subscription groups hand out configs, so an instance cannot be moved into one.
+- `create-group` with a URL creates a subscription group with no members, without one a plain group. A subscription URL is never a client config, `start-client` rejects it.
+- Members of a subscription group are started with an empty config (`-` in the CLI), and `--option` picks their connection. A group can have several members, also on the same connection.
+- Members of a plain group bring a config of their own. `update-instance <id> group=<id>` moves an instance to another plain group, an instance can never be without one. Only subscription groups hand out configs, so an instance cannot be moved into one.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `--option=<n>` | `0` | Index of the connection to run, as listed by `fetch-subscription` |
-| `--refresh=<minutes>` | `30` | Time between refreshes, from 1 minute to 7 days |
-| `--no-refresh` | off | Never refresh on a timer, `refresh-group` still works |
+| `--option=<n or name>` | `0` | Index of the connection to run, as listed by `fetch-subscription`, or its name. `StartClientRequest.subscription_option_name` takes precedence over `subscription_option` |
+| `--refresh=<minutes>` | `30` | Time between refreshes, from 1 minute to 7 days (`create-group`) |
+| `--no-refresh` | off | Never refresh on a timer, `refresh-group` still works (`create-group`) |
 
-In the protocol these are `subscription_option`, `subscription_refresh_minutes` and `subscription_auto_refresh` of `StartClientRequest` and `CreateGroupRequest`, plus `group_id` and `group_name`. `UpdateGroupRequest` changes the name and the refresh settings of an existing group.
+In the protocol, `StartClientRequest.group_id` is required and `subscription_option` picks the connection. `CreateGroupRequest` carries `subscription_url`, `subscription_refresh_minutes` and `subscription_auto_refresh`. `UpdateGroupRequest` changes the name, the refresh settings and the `subscription_url`. A new URL is fetched first and the group keeps the old one if that fails, then every member is moved onto its connection in the new subscription the same way a refresh does it.
 
 Every refresh does this:
 - It fetches the subscription once for the whole group and stores the metadata, so traffic, expiry and announcements stay current.
-- It finds the connection of each member, by name first and by index when the name is gone.
+- It finds the connection of each member by name. Only a connection with no name is found by its index, so a connection that disappears or is renamed is reported as an error instead of moving the member to another one.
 - A member whose link changed switches to the new link without disconnecting. A running client keeps its connection and uses the new link once it drops or gets kicked, a stopped one just stores it. The other members are left alone. The `platform_id`, `force_platform` and `retries` overrides are kept.
 - If the subscription is unreachable, answers with an error, or no longer offers a member's connection, the affected instances keep running on their last config. The failure is shown as `error` on the group and the next try happens on schedule.
 
-Changing a member's `config`, or moving it to another group, takes it out of the subscription. It keeps running the config it has.
+Changing a member's `config`, or moving it to another group, takes it out of the subscription. It keeps running the config it has, and the request must name the plain group it moves to. `update-instance <id> option=<n or name>` (`subscription_option` or `subscription_option_name` of `UpdateInstanceRequest`) switches a member to another connection of its group without disconnecting it.
 
 Groups, their members and their connections are saved in the data directory, so everything survives a service restart, also when the panel is down at that moment. The link inside a running instance is additionally kept current by the server itself, see [Config Updates](REFERENCE.md#config-updates).
 
@@ -62,11 +62,11 @@ Everything the panel sent is available to service clients:
 | Show a subscription before starting anything | `fetch-subscription <url>` (`FetchSubscription`) |
 | Groups, their members and subscription details | `groups` (`ListGroups`), and `group_id` in `get <id>` |
 | Refresh right now | `refresh-group <id>` (`RefreshGroup`) |
-| Change a group | `update-group <id> name=<name> auto-refresh=<bool> refresh=<minutes>` (`UpdateGroup`) |
-| Remove a group | `delete-group <id> [instances]` (`DeleteGroup`). Its instances stay and run their last connection, `instances` removes them too |
+| Change a group | `update-group <id> name=<name> auto-refresh=<bool> refresh=<minutes> url=<url>` (`UpdateGroup`) |
+| Remove a group | `delete-group <id> [instances]` (`DeleteGroup`). Its instances move to the `default` group and run their last connection, `instances` removes them too. The `default` group cannot be deleted while it holds clients |
 | Learn that something changed | A `GroupEvent` is pushed when a group is created, changed, refreshed, joined, left or deleted, and an `UPDATED` instance event follows each member that took a new link |
 
-`SubscriptionInfo` holds the URL, title, announcement, support URL, web page URL, profile name, upload, download, quota, expiry, the interval the server asks for, the routing link, every other header the panel sent, the time of the last fetch, the connection names and the refresh state. The service never refreshes on the interval the server asks for, only on its own setting.
+`SubscriptionInfo` holds the URL, title, announcement, support URL, web page URL, profile name, upload, download, quota, expiry, the interval the server asks for, the routing link, every other header the panel sent, the time of the last fetch, the refresh state and the connections. Each connection has its name and a preview of its platforms (`server_id`, `id`, `platform`, `name`, `priority` and `signaling_only`), so a panel can show what a connection offers before anything starts. The service never refreshes on the interval the server asks for, only on its own setting.
 
 ### Proxy and User-Agent
 Subscriptions are fetched through [http_proxy](REFERENCE.md#runtime-flags) when it is set. The User-Agent is `Turnable/<version> (cli)` for the command line and `Turnable/<version> (service)` in service mode.
@@ -92,7 +92,7 @@ These rules keep refreshing cheap and make sure clients never restart for no rea
 
 - Recognize Turnable by a User-Agent that contains `turnable`, in any letter case. Answer it with `turnable://` links and answer other apps with their own formats.
 - Keep the links byte for byte identical while the connection has not changed. A refresh compares the link, and a different one makes the instance switch to it on its next reconnect. Do not put timestamps, nonces or random ordering into a link.
-- Keep connection names unique and stable. They identify a connection across refreshes. The position in the list is only a fallback.
+- Keep connection names unique and stable. They identify a connection across refreshes. The position in the list is only used for connections without a name.
 - Answer `200` with at least one link. Use `403` or `404` for a token that is revoked or unknown. Expired and over quota users should still get `200` with accurate `Subscription-Userinfo` and an `Announce`, so their app can say why it stopped working.
 - Send `Subscription-Userinfo` in bytes and unix seconds, and send `Cache-Control: no-store`.
 - Keep `Profile-Title` and `Announce` short, and send them as `base64:` when they are not plain ASCII.

@@ -201,7 +201,7 @@ func (c ClientConfig) validateServer(id string, s ClientServer, connType string)
 		return err
 	}
 
-	if err := validateRetries(s.Fallback.Retries); err != nil {
+	if err := ValidateRetries(s.Fallback.Retries); err != nil {
 		return err
 	}
 
@@ -288,21 +288,42 @@ func (t *ClientTarget) Update() ClientUpdate {
 // platformsByPriority orders a server's data platforms by priority, highest first
 func (c ClientConfig) platformsByPriority(serverID string) []string {
 	server := c.Servers[serverID]
-	ids := server.Platforms.IDs()
-
-	ids = slices.DeleteFunc(ids, func(id string) bool {
+	ids := slices.DeleteFunc(server.Platforms.IDs(), func(id string) bool {
 		entry, _ := server.Platforms.Get(id)
 		return entry.SignalingOnly
 	})
 
+	return server.orderByPriority(ids)
+}
+
+// SignalingOrder lists the platforms that may relay the handshake of another one, signaling_only entries first.
+// Each group goes by priority, highest first, and priority ties are shuffled when the server randomizes its order.
+func (s ClientServer) SignalingOrder(exclude string) []string {
+	var only, rest []string
+	for _, id := range s.Platforms.IDs() {
+		entry, _ := s.Platforms.Get(id)
+		switch {
+		case id == exclude:
+		case entry.SignalingOnly:
+			only = append(only, id)
+		default:
+			rest = append(rest, id)
+		}
+	}
+
+	return append(s.orderByPriority(only), s.orderByPriority(rest)...)
+}
+
+// orderByPriority sorts entry IDs by priority, highest first, shuffling ties when RandomizeOrder is set
+func (s ClientServer) orderByPriority(ids []string) []string {
 	priority := func(id string) int {
-		entry, _ := server.Platforms.Get(id)
+		entry, _ := s.Platforms.Get(id)
 		return entry.Priority
 	}
 
 	sort.SliceStable(ids, func(i, j int) bool { return priority(ids[i]) > priority(ids[j]) })
 
-	if server.Fallback.RandomizeOrder {
+	if s.Fallback.RandomizeOrder {
 		for i := 0; i < len(ids); {
 			j := i + 1
 			for j < len(ids) && priority(ids[j]) == priority(ids[i]) {
@@ -331,13 +352,10 @@ func (c ClientConfig) choicesByPriority(serverFilter string) []Choice {
 	return out
 }
 
-// PlatformSpec orders platforms to try from a comma-separated list, @ standing for the rest
+// PlatformSpec orders platforms to try from a comma-separated list.
+// @ stands for the rest by priority, !id drops a platform everywhere, and listed IDs missing from the config are skipped.
+// A spec with no platform to try, like "!id" alone, behaves as if "@" came first.
 func (c ClientConfig) PlatformSpec(serverID, spec string) ([]Choice, error) {
-	spec = strings.TrimSpace(spec)
-	if spec == "" {
-		spec = "@"
-	}
-
 	byEntry := map[string][]Choice{}
 	for _, ch := range c.Choices() {
 		if serverID != "" && ch.ServerID != serverID {
@@ -349,46 +367,50 @@ func (c ClientConfig) PlatformSpec(serverID, spec string) ([]Choice, error) {
 		return nil, fmt.Errorf("no server matches %q", serverID)
 	}
 
-	tokens := strings.Split(spec, ",")
+	var tokens []string
+	excluded := map[string]bool{}
 	listed := map[string]bool{}
-	for _, tok := range tokens {
-		if tok = strings.TrimSpace(tok); tok != "" && tok != "@" {
-			listed[tok] = true
+	for _, tok := range strings.Split(spec, ",") {
+		switch tok = strings.TrimSpace(tok); {
+		case tok == "":
+		case strings.HasPrefix(tok, "!"):
+			excluded[strings.TrimSpace(tok[1:])] = true
+		default:
+			tokens = append(tokens, tok)
+			if tok != "@" {
+				listed[tok] = true
+			}
 		}
+	}
+	if len(tokens) == 0 {
+		tokens = []string{"@"}
 	}
 
 	seen := map[Choice]bool{}
 	var order []Choice
-	expanded := false
+	add := func(ch Choice) {
+		if !excluded[ch.EntryID] && !seen[ch] {
+			seen[ch] = true
+			order = append(order, ch)
+		}
+	}
 
+	expanded := false
 	for _, tok := range tokens {
-		tok = strings.TrimSpace(tok)
-		switch {
-		case tok == "":
+		if tok != "@" {
+			for _, ch := range byEntry[tok] {
+				add(ch)
+			}
 			continue
-		case tok == "@":
-			if expanded {
-				continue
-			}
-			expanded = true
-			for _, ch := range c.choicesByPriority(serverID) {
-				if listed[ch.EntryID] || seen[ch] {
-					continue
-				}
-				seen[ch] = true
-				order = append(order, ch)
-			}
-		default:
-			matches, ok := byEntry[tok]
-			if !ok {
-				return nil, fmt.Errorf("no platform matches %q", tok)
-			}
-			for _, ch := range matches {
-				if seen[ch] {
-					continue
-				}
-				seen[ch] = true
-				order = append(order, ch)
+		}
+
+		if expanded {
+			continue
+		}
+		expanded = true
+		for _, ch := range c.choicesByPriority(serverID) {
+			if !listed[ch.EntryID] {
+				add(ch)
 			}
 		}
 	}

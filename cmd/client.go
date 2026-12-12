@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
+	"github.com/theairblow/turnable/pkg/connection"
 	"github.com/theairblow/turnable/pkg/engine"
 	"github.com/theairblow/turnable/pkg/flags"
 	"github.com/theairblow/turnable/pkg/platform/vk"
@@ -111,7 +112,9 @@ func readClientConfig(arg string) ([]byte, error) {
 // clientMain runs the client command
 func clientMain(opts *clientOptions) error {
 	if opts.verbose {
-		common.SetLogLevel(int(slog.LevelDebug))
+		if err := flags.Set("logging.min_level", "debug"); err != nil {
+			return err
+		}
 	}
 
 	if err := flags.Set("non_interactive", strconv.FormatBool(opts.noInteractive)); err != nil {
@@ -188,11 +191,27 @@ func clientMain(opts *clientOptions) error {
 		os.Exit(130)
 	}()
 
+	go func() {
+		var last connection.ConnectEvent
+		for ev := range client.Events() {
+			last = ev
+		}
+
+		if errors.Is(last.Err, connection.ErrQuitAfterAuth) {
+			slog.Info("authorized, disconnected as requested by quit_after_auth")
+		} else {
+			slog.Error("turnable client stopped", "error", last.Err)
+		}
+		cancel()
+	}()
+
 	<-ctx.Done()
 
 	slog.Info("stopping turnable client")
-	if err := client.Stop(); err != nil {
-		return fmt.Errorf("failed to stop vpn client: %w", err)
+	if client.IsRunning() {
+		if err := client.Stop(); err != nil {
+			return fmt.Errorf("failed to stop vpn client: %w", err)
+		}
 	}
 
 	return nil

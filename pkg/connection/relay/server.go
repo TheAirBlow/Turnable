@@ -35,6 +35,8 @@ type Handler struct {
 	hub          *signal.Hub          // sessions built from the peers
 	clients      chan connection.ServerClient
 	stop         context.CancelFunc
+	sessMu       sync.Mutex                       // guards sessions
+	sessions     map[*signal.Session]*sessionInfo // authorized data sessions that are still open
 
 	// client-side
 	client clientState
@@ -94,6 +96,9 @@ func (D *Handler) Start(serverID string, cfg *config.ServerConfig, provider prov
 	// replies cross the client's TURN leg, so they must fit the TURN-reduced MTU
 	D.peers = peer.NewUDPHub(conn, turn.PeerMTU(turn.LinkMTU(), false, true))
 	D.clients = make(chan connection.ServerClient, 64)
+	D.sessMu.Lock()
+	D.sessions = map[*signal.Session]*sessionInfo{}
+	D.sessMu.Unlock()
 
 	go D.servePeers(ctx)
 	go D.serveSessions(ctx)
@@ -153,8 +158,10 @@ func (D *Handler) serveSessions(ctx context.Context) {
 				addr = links[0].Peer.RemoteAddr().String()
 			}
 			D.logger().Info("client connected", "user", info.user.UUID, "addr", addr, "platform", info.platform, "session", s.ID, "routes", len(info.routes))
+			D.trackSession(s, info)
 			go func() {
 				<-s.Done()
+				D.untrackSession(s)
 				D.logger().Info("client disconnected", "user", info.user.UUID, "addr", addr, "platform", info.platform, "session", s.ID)
 			}()
 			go D.serveStreams(ctx, s, info)
@@ -174,11 +181,23 @@ func (D *Handler) serveStreams(ctx context.Context, s *signal.Session, info *ses
 			return
 		}
 		if st.Route() == routeControl {
-			go D.serveControl(ctx, st, s.Done(), info)
+			go D.serveControl(ctx, st, s, info)
 			continue
 		}
 		if int(st.Route()) >= len(info.routes) {
 			_ = st.Close()
+			continue
+		}
+
+		user, routes, err := D.authorizeStream(info, st.Route())
+		if err != nil {
+			_ = st.Close()
+			if errors.Is(err, errRevoked) {
+				D.logger().Info("closing session that lost its access", "user", info.user.UUID, "session", sessionID, "reason", err)
+				_ = s.Close()
+				return
+			}
+			D.logger().Debug("rejected stream", "user", info.user.UUID, "session", sessionID, "error", err)
 			continue
 		}
 
@@ -189,8 +208,8 @@ func (D *Handler) serveStreams(ctx context.Context, s *signal.Session, info *ses
 		client := connection.ServerClient{
 			Address:     addr,
 			Conn:        st,
-			User:        info.user,
-			Routes:      info.routes,
+			User:        user,
+			Routes:      routes,
 			RouteIdx:    st.Route(),
 			SessionUUID: sessionID,
 		}
@@ -201,6 +220,49 @@ func (D *Handler) serveStreams(ctx context.Context, s *signal.Session, info *ses
 			return
 		}
 	}
+}
+
+// trackSession registers an authorized data session
+func (D *Handler) trackSession(s *signal.Session, info *sessionInfo) {
+	D.sessMu.Lock()
+	defer D.sessMu.Unlock()
+	if D.sessions != nil {
+		D.sessions[s] = info
+	}
+}
+
+// untrackSession forgets a session that ended
+func (D *Handler) untrackSession(s *signal.Session) {
+	D.sessMu.Lock()
+	defer D.sessMu.Unlock()
+	delete(D.sessions, s)
+}
+
+// kickSessions closes every tracked session the match accepts and returns how many it closed
+func (D *Handler) kickSessions(match func(*signal.Session, *sessionInfo) bool) int {
+	D.sessMu.Lock()
+	var victims []*signal.Session
+	for s, info := range D.sessions {
+		if match(s, info) {
+			victims = append(victims, s)
+		}
+	}
+	D.sessMu.Unlock()
+
+	for _, s := range victims {
+		_ = s.Close()
+	}
+	return len(victims)
+}
+
+// KickUser closes every session of a user and returns how many it closed
+func (D *Handler) KickUser(uuid string) int {
+	return D.kickSessions(func(_ *signal.Session, info *sessionInfo) bool { return info.user.UUID == uuid })
+}
+
+// KickSession closes the session with the given hex ID and returns how many it closed
+func (D *Handler) KickSession(id string) int {
+	return D.kickSessions(func(s *signal.Session, _ *sessionInfo) bool { return strconv.FormatUint(s.ID, 16) == id })
 }
 
 // relayExternalSignaling forwards a relayed handshake to the server side of a data platform

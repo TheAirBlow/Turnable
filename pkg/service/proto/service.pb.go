@@ -352,15 +352,18 @@ func (VkAccountEventType) EnumDescriptor() ([]byte, []int) {
 
 // InstanceInfo describes a managed instance
 type InstanceInfo struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Type          InstanceType           `protobuf:"varint,2,opt,name=type,proto3,enum=turnable.service.v1.InstanceType" json:"type,omitempty"`
-	Status        InstanceStatus         `protobuf:"varint,3,opt,name=status,proto3,enum=turnable.service.v1.InstanceStatus" json:"status,omitempty"`
-	Name          string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
-	Autostart     bool                   `protobuf:"varint,5,opt,name=autostart,proto3" json:"autostart,omitempty"`
-	GroupId       string                 `protobuf:"bytes,6,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"` // group the instance belongs to, empty for none
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Type             InstanceType           `protobuf:"varint,2,opt,name=type,proto3,enum=turnable.service.v1.InstanceType" json:"type,omitempty"`
+	Status           InstanceStatus         `protobuf:"varint,3,opt,name=status,proto3,enum=turnable.service.v1.InstanceStatus" json:"status,omitempty"`
+	Name             string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
+	Autostart        bool                   `protobuf:"varint,5,opt,name=autostart,proto3" json:"autostart,omitempty"`
+	GroupId          string                 `protobuf:"bytes,6,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`                              // group the instance belongs to, set for every client and empty for servers
+	Error            string                 `protobuf:"bytes,7,opt,name=error,proto3" json:"error,omitempty"`                                                 // why the last start failed, empty while it works
+	ActiveServerId   string                 `protobuf:"bytes,8,opt,name=active_server_id,json=activeServerId,proto3" json:"active_server_id,omitempty"`       // clients only: server of the platform the tunnel is on or connecting through
+	ActivePlatformId string                 `protobuf:"bytes,9,opt,name=active_platform_id,json=activePlatformId,proto3" json:"active_platform_id,omitempty"` // clients only: platform entry the tunnel is on or connecting through
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *InstanceInfo) Reset() {
@@ -431,6 +434,27 @@ func (x *InstanceInfo) GetAutostart() bool {
 func (x *InstanceInfo) GetGroupId() string {
 	if x != nil {
 		return x.GroupId
+	}
+	return ""
+}
+
+func (x *InstanceInfo) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *InstanceInfo) GetActiveServerId() string {
+	if x != nil {
+		return x.ActiveServerId
+	}
+	return ""
+}
+
+func (x *InstanceInfo) GetActivePlatformId() string {
+	if x != nil {
+		return x.ActivePlatformId
 	}
 	return ""
 }
@@ -633,6 +657,7 @@ type ServerHello struct {
 	Version       uint32                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
 	AuthRequired  bool                   `protobuf:"varint,3,opt,name=auth_required,json=authRequired,proto3" json:"auth_required,omitempty"`
 	PublicKey     []byte                 `protobuf:"bytes,4,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	AppVersion    string                 `protobuf:"bytes,5,opt,name=app_version,json=appVersion,proto3" json:"app_version,omitempty"` // Turnable version the service runs, sent before authentication
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -693,6 +718,13 @@ func (x *ServerHello) GetPublicKey() []byte {
 		return x.PublicKey
 	}
 	return nil
+}
+
+func (x *ServerHello) GetAppVersion() string {
+	if x != nil {
+		return x.AppVersion
+	}
+	return ""
 }
 
 // ClientHello is sent by the client in response if auth is required
@@ -946,9 +978,9 @@ type StartClientRequest struct {
 	Retries                    *int32                 `protobuf:"varint,9,opt,name=retries,proto3,oneof" json:"retries,omitempty"`                                                                            // overrides every platform's fallback.retries
 	SubscriptionAutoRefresh    *bool                  `protobuf:"varint,10,opt,name=subscription_auto_refresh,json=subscriptionAutoRefresh,proto3,oneof" json:"subscription_auto_refresh,omitempty"`          // config is a subscription URL: refresh it periodically, defaults to true
 	SubscriptionRefreshMinutes *int32                 `protobuf:"varint,11,opt,name=subscription_refresh_minutes,json=subscriptionRefreshMinutes,proto3,oneof" json:"subscription_refresh_minutes,omitempty"` // config is a subscription URL: minutes between refreshes, defaults to 30
-	SubscriptionOption         int32                  `protobuf:"varint,12,opt,name=subscription_option,json=subscriptionOption,proto3" json:"subscription_option,omitempty"`                                 // config is a subscription URL, or group_id a subscription group: index of the connection to use, 0 is the first
-	GroupId                    string                 `protobuf:"bytes,13,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`                                                                   // join this group, a subscription group takes its config from the connection picked by subscription_option and config stays empty
-	GroupName                  string                 `protobuf:"bytes,14,opt,name=group_name,json=groupName,proto3" json:"group_name,omitempty"`                                                             // config is a subscription URL: name of the subscription group created for it, the subscription title when empty
+	SubscriptionOption         int32                  `protobuf:"varint,12,opt,name=subscription_option,json=subscriptionOption,proto3" json:"subscription_option,omitempty"`                                 // group_id is a subscription group: index of the connection to use, 0 is the first
+	GroupId                    string                 `protobuf:"bytes,13,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`                                                                   // group to join, required. A subscription group takes its config from the connection picked by subscription_option and config stays empty
+	SubscriptionOptionName     string                 `protobuf:"bytes,15,opt,name=subscription_option_name,json=subscriptionOptionName,proto3" json:"subscription_option_name,omitempty"`                    // group_id is a subscription group: name of the connection to use, takes precedence over subscription_option
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -1074,9 +1106,9 @@ func (x *StartClientRequest) GetGroupId() string {
 	return ""
 }
 
-func (x *StartClientRequest) GetGroupName() string {
+func (x *StartClientRequest) GetSubscriptionOptionName() string {
 	if x != nil {
-		return x.GroupName
+		return x.SubscriptionOptionName
 	}
 	return ""
 }
@@ -1192,6 +1224,7 @@ func (x *StopInstanceRequest) GetKeep() bool {
 type StopInstanceResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Error         string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	Usage         map[string]*Usage      `protobuf:"bytes,2,rep,name=usage,proto3" json:"usage,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // server instances stopped without keep: usage nobody collected yet, user UUID to usage
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1231,6 +1264,13 @@ func (x *StopInstanceResponse) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *StopInstanceResponse) GetUsage() map[string]*Usage {
+	if x != nil {
+		return x.Usage
+	}
+	return nil
 }
 
 // RestartInstanceRequest restarts an instance from its stored config, also revives stopped and failed ones
@@ -1324,17 +1364,26 @@ func (x *RestartInstanceResponse) GetError() string {
 }
 
 // UpdateInstanceRequest changes an instance, unset fields are left alone.
-// A changed config or listen address list restarts the instance.
+// A changed config, listen address list or platform setting restarts the instance.
+// A changed subscription_option keeps a connected client up until it drops.
 type UpdateInstanceRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	InstanceId    string                 `protobuf:"bytes,1,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
-	Name          *string                `protobuf:"bytes,2,opt,name=name,proto3,oneof" json:"name,omitempty"`
-	Autostart     *bool                  `protobuf:"varint,3,opt,name=autostart,proto3,oneof" json:"autostart,omitempty"`
-	Config        *string                `protobuf:"bytes,4,opt,name=config,proto3,oneof" json:"config,omitempty"`
-	ListenAddrs   []string               `protobuf:"bytes,5,rep,name=listen_addrs,json=listenAddrs,proto3" json:"listen_addrs,omitempty"` // clients only, replaces the list when not empty
-	GroupId       *string                `protobuf:"bytes,6,opt,name=group_id,json=groupId,proto3,oneof" json:"group_id,omitempty"`       // moves the instance to this plain group, empty removes it from its group
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	InstanceId             string                 `protobuf:"bytes,1,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	Name                   *string                `protobuf:"bytes,2,opt,name=name,proto3,oneof" json:"name,omitempty"`
+	Autostart              *bool                  `protobuf:"varint,3,opt,name=autostart,proto3,oneof" json:"autostart,omitempty"`
+	Config                 *string                `protobuf:"bytes,4,opt,name=config,proto3,oneof" json:"config,omitempty"`
+	ListenAddrs            []string               `protobuf:"bytes,5,rep,name=listen_addrs,json=listenAddrs,proto3" json:"listen_addrs,omitempty"`                                           // clients only, replaces the list when not empty
+	GroupId                *string                `protobuf:"bytes,6,opt,name=group_id,json=groupId,proto3,oneof" json:"group_id,omitempty"`                                                 // moves the instance to this plain group, never empty
+	PlatformId             *string                `protobuf:"bytes,7,opt,name=platform_id,json=platformId,proto3,oneof" json:"platform_id,omitempty"`                                        // clients only: platform spec as in StartClientRequest.platform_id, empty for "@"
+	ForcePlatform          *bool                  `protobuf:"varint,8,opt,name=force_platform,json=forcePlatform,proto3,oneof" json:"force_platform,omitempty"`                              // clients only
+	Retries                *int32                 `protobuf:"varint,9,opt,name=retries,proto3,oneof" json:"retries,omitempty"`                                                               // clients only: overrides every platform's fallback.retries
+	ResetRetries           bool                   `protobuf:"varint,10,opt,name=reset_retries,json=resetRetries,proto3" json:"reset_retries,omitempty"`                                      // clients only: drops the retries override, retries is ignored when set
+	SubscriptionOption     *int32                 `protobuf:"varint,11,opt,name=subscription_option,json=subscriptionOption,proto3,oneof" json:"subscription_option,omitempty"`              // clients of a subscription group only: connection to follow
+	ServerId               *string                `protobuf:"bytes,12,opt,name=server_id,json=serverId,proto3,oneof" json:"server_id,omitempty"`                                             // clients: server to connect to, servers: server ID in user access rules. Restarts the instance
+	ProviderUuid           *string                `protobuf:"bytes,13,opt,name=provider_uuid,json=providerUuid,proto3,oneof" json:"provider_uuid,omitempty"`                                 // servers only: provider to run on, restarts the instance
+	SubscriptionOptionName *string                `protobuf:"bytes,14,opt,name=subscription_option_name,json=subscriptionOptionName,proto3,oneof" json:"subscription_option_name,omitempty"` // clients of a subscription group only: name of the connection to follow, takes precedence over subscription_option
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *UpdateInstanceRequest) Reset() {
@@ -1405,6 +1454,62 @@ func (x *UpdateInstanceRequest) GetListenAddrs() []string {
 func (x *UpdateInstanceRequest) GetGroupId() string {
 	if x != nil && x.GroupId != nil {
 		return *x.GroupId
+	}
+	return ""
+}
+
+func (x *UpdateInstanceRequest) GetPlatformId() string {
+	if x != nil && x.PlatformId != nil {
+		return *x.PlatformId
+	}
+	return ""
+}
+
+func (x *UpdateInstanceRequest) GetForcePlatform() bool {
+	if x != nil && x.ForcePlatform != nil {
+		return *x.ForcePlatform
+	}
+	return false
+}
+
+func (x *UpdateInstanceRequest) GetRetries() int32 {
+	if x != nil && x.Retries != nil {
+		return *x.Retries
+	}
+	return 0
+}
+
+func (x *UpdateInstanceRequest) GetResetRetries() bool {
+	if x != nil {
+		return x.ResetRetries
+	}
+	return false
+}
+
+func (x *UpdateInstanceRequest) GetSubscriptionOption() int32 {
+	if x != nil && x.SubscriptionOption != nil {
+		return *x.SubscriptionOption
+	}
+	return 0
+}
+
+func (x *UpdateInstanceRequest) GetServerId() string {
+	if x != nil && x.ServerId != nil {
+		return *x.ServerId
+	}
+	return ""
+}
+
+func (x *UpdateInstanceRequest) GetProviderUuid() string {
+	if x != nil && x.ProviderUuid != nil {
+		return *x.ProviderUuid
+	}
+	return ""
+}
+
+func (x *UpdateInstanceRequest) GetSubscriptionOptionName() string {
+	if x != nil && x.SubscriptionOptionName != nil {
+		return *x.SubscriptionOptionName
 	}
 	return ""
 }
@@ -2493,7 +2598,6 @@ type RouteInfo struct {
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Target        string                 `protobuf:"bytes,2,opt,name=target,proto3" json:"target,omitempty"`
 	Socket        string                 `protobuf:"bytes,3,opt,name=socket,proto3" json:"socket,omitempty"`
-	Transport     string                 `protobuf:"bytes,4,opt,name=transport,proto3" json:"transport,omitempty"`
 	PortHint      int32                  `protobuf:"varint,5,opt,name=port_hint,json=portHint,proto3" json:"port_hint,omitempty"`
 	Name          string                 `protobuf:"bytes,6,opt,name=name,proto3" json:"name,omitempty"`
 	NameMultiple  *NameMultipleInfo      `protobuf:"bytes,7,opt,name=name_multiple,json=nameMultiple,proto3" json:"name_multiple,omitempty"`
@@ -2549,13 +2653,6 @@ func (x *RouteInfo) GetTarget() string {
 func (x *RouteInfo) GetSocket() string {
 	if x != nil {
 		return x.Socket
-	}
-	return ""
-}
-
-func (x *RouteInfo) GetTransport() string {
-	if x != nil {
-		return x.Transport
 	}
 	return ""
 }
@@ -3474,6 +3571,11 @@ type GetInstanceResponse struct {
 	Error              string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
 	GroupId            string                 `protobuf:"bytes,5,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`                                   // group the instance belongs to, empty for none
 	SubscriptionOption int32                  `protobuf:"varint,6,opt,name=subscription_option,json=subscriptionOption,proto3" json:"subscription_option,omitempty"` // index of the connection it follows when its group is a subscription
+	PlatformId         string                 `protobuf:"bytes,7,opt,name=platform_id,json=platformId,proto3" json:"platform_id,omitempty"`                          // clients only: platform spec, empty for "@"
+	ForcePlatform      bool                   `protobuf:"varint,8,opt,name=force_platform,json=forcePlatform,proto3" json:"force_platform,omitempty"`                // clients only
+	Retries            *int32                 `protobuf:"varint,9,opt,name=retries,proto3,oneof" json:"retries,omitempty"`                                           // clients only: override of every platform's fallback.retries, unset for none
+	ServerId           string                 `protobuf:"bytes,10,opt,name=server_id,json=serverId,proto3" json:"server_id,omitempty"`                               // clients: server to connect to, empty for any. Servers: server ID in user access rules
+	ProviderUuid       string                 `protobuf:"bytes,11,opt,name=provider_uuid,json=providerUuid,proto3" json:"provider_uuid,omitempty"`                   // servers only: provider the instance runs on
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -3548,6 +3650,41 @@ func (x *GetInstanceResponse) GetSubscriptionOption() int32 {
 		return x.SubscriptionOption
 	}
 	return 0
+}
+
+func (x *GetInstanceResponse) GetPlatformId() string {
+	if x != nil {
+		return x.PlatformId
+	}
+	return ""
+}
+
+func (x *GetInstanceResponse) GetForcePlatform() bool {
+	if x != nil {
+		return x.ForcePlatform
+	}
+	return false
+}
+
+func (x *GetInstanceResponse) GetRetries() int32 {
+	if x != nil && x.Retries != nil {
+		return *x.Retries
+	}
+	return 0
+}
+
+func (x *GetInstanceResponse) GetServerId() string {
+	if x != nil {
+		return x.ServerId
+	}
+	return ""
+}
+
+func (x *GetInstanceResponse) GetProviderUuid() string {
+	if x != nil {
+		return x.ProviderUuid
+	}
+	return ""
 }
 
 // Usage is traffic in bytes from the server's point of view
@@ -4700,17 +4837,103 @@ func (x *AddVkAccountResponse) GetName() string {
 	return ""
 }
 
+// PlatformPreview is one platform entry of a subscription connection
+type PlatformPreview struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ServerId      string                 `protobuf:"bytes,1,opt,name=server_id,json=serverId,proto3" json:"server_id,omitempty"`
+	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`             // platform entry ID, what a platform spec names
+	Platform      string                 `protobuf:"bytes,3,opt,name=platform,proto3" json:"platform,omitempty"` // platform handler, like "vk"
+	Name          string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`         // display name, empty when the entry has none
+	Priority      int32                  `protobuf:"varint,5,opt,name=priority,proto3" json:"priority,omitempty"`
+	SignalingOnly bool                   `protobuf:"varint,6,opt,name=signaling_only,json=signalingOnly,proto3" json:"signaling_only,omitempty"` // only relays other platforms' handshakes
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PlatformPreview) Reset() {
+	*x = PlatformPreview{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[75]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlatformPreview) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlatformPreview) ProtoMessage() {}
+
+func (x *PlatformPreview) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[75]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlatformPreview.ProtoReflect.Descriptor instead.
+func (*PlatformPreview) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{75}
+}
+
+func (x *PlatformPreview) GetServerId() string {
+	if x != nil {
+		return x.ServerId
+	}
+	return ""
+}
+
+func (x *PlatformPreview) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *PlatformPreview) GetPlatform() string {
+	if x != nil {
+		return x.Platform
+	}
+	return ""
+}
+
+func (x *PlatformPreview) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PlatformPreview) GetPriority() int32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
+}
+
+func (x *PlatformPreview) GetSignalingOnly() bool {
+	if x != nil {
+		return x.SignalingOnly
+	}
+	return false
+}
+
 // SubscriptionOption is one connection a subscription offers
 type SubscriptionOption struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"` // display name, empty when the config has none
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`           // display name, empty when the config has none
+	Platforms     []*PlatformPreview     `protobuf:"bytes,2,rep,name=platforms,proto3" json:"platforms,omitempty"` // platforms the connection offers, empty when its config cannot be read
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SubscriptionOption) Reset() {
 	*x = SubscriptionOption{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[75]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4722,7 +4945,7 @@ func (x *SubscriptionOption) String() string {
 func (*SubscriptionOption) ProtoMessage() {}
 
 func (x *SubscriptionOption) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[75]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4735,7 +4958,7 @@ func (x *SubscriptionOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscriptionOption.ProtoReflect.Descriptor instead.
 func (*SubscriptionOption) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{75}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *SubscriptionOption) GetName() string {
@@ -4743,6 +4966,13 @@ func (x *SubscriptionOption) GetName() string {
 		return x.Name
 	}
 	return ""
+}
+
+func (x *SubscriptionOption) GetPlatforms() []*PlatformPreview {
+	if x != nil {
+		return x.Platforms
+	}
+	return nil
 }
 
 // SubscriptionInfo is a subscription with everything its server told us
@@ -4773,7 +5003,7 @@ type SubscriptionInfo struct {
 
 func (x *SubscriptionInfo) Reset() {
 	*x = SubscriptionInfo{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[76]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4785,7 +5015,7 @@ func (x *SubscriptionInfo) String() string {
 func (*SubscriptionInfo) ProtoMessage() {}
 
 func (x *SubscriptionInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[76]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4798,7 +5028,7 @@ func (x *SubscriptionInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscriptionInfo.ProtoReflect.Descriptor instead.
 func (*SubscriptionInfo) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{76}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *SubscriptionInfo) GetUrl() string {
@@ -4944,7 +5174,7 @@ type FetchSubscriptionRequest struct {
 
 func (x *FetchSubscriptionRequest) Reset() {
 	*x = FetchSubscriptionRequest{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[77]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4956,7 +5186,7 @@ func (x *FetchSubscriptionRequest) String() string {
 func (*FetchSubscriptionRequest) ProtoMessage() {}
 
 func (x *FetchSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[77]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4969,7 +5199,7 @@ func (x *FetchSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*FetchSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{77}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *FetchSubscriptionRequest) GetUrl() string {
@@ -4990,7 +5220,7 @@ type FetchSubscriptionResponse struct {
 
 func (x *FetchSubscriptionResponse) Reset() {
 	*x = FetchSubscriptionResponse{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[78]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5002,7 +5232,7 @@ func (x *FetchSubscriptionResponse) String() string {
 func (*FetchSubscriptionResponse) ProtoMessage() {}
 
 func (x *FetchSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[78]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5015,7 +5245,7 @@ func (x *FetchSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*FetchSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{78}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *FetchSubscriptionResponse) GetSubscription() *SubscriptionInfo {
@@ -5048,7 +5278,7 @@ type GroupInfo struct {
 
 func (x *GroupInfo) Reset() {
 	*x = GroupInfo{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[79]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5060,7 +5290,7 @@ func (x *GroupInfo) String() string {
 func (*GroupInfo) ProtoMessage() {}
 
 func (x *GroupInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[79]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5073,7 +5303,7 @@ func (x *GroupInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GroupInfo.ProtoReflect.Descriptor instead.
 func (*GroupInfo) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{79}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *GroupInfo) GetId() string {
@@ -5124,7 +5354,7 @@ type CreateGroupRequest struct {
 
 func (x *CreateGroupRequest) Reset() {
 	*x = CreateGroupRequest{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[80]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5136,7 +5366,7 @@ func (x *CreateGroupRequest) String() string {
 func (*CreateGroupRequest) ProtoMessage() {}
 
 func (x *CreateGroupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[80]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5149,7 +5379,7 @@ func (x *CreateGroupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateGroupRequest.ProtoReflect.Descriptor instead.
 func (*CreateGroupRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{80}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *CreateGroupRequest) GetName() string {
@@ -5191,7 +5421,7 @@ type CreateGroupResponse struct {
 
 func (x *CreateGroupResponse) Reset() {
 	*x = CreateGroupResponse{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[81]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5203,7 +5433,7 @@ func (x *CreateGroupResponse) String() string {
 func (*CreateGroupResponse) ProtoMessage() {}
 
 func (x *CreateGroupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[81]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5216,7 +5446,7 @@ func (x *CreateGroupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateGroupResponse.ProtoReflect.Descriptor instead.
 func (*CreateGroupResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{81}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *CreateGroupResponse) GetGroup() *GroupInfo {
@@ -5242,7 +5472,7 @@ type ListGroupsRequest struct {
 
 func (x *ListGroupsRequest) Reset() {
 	*x = ListGroupsRequest{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[82]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5254,7 +5484,7 @@ func (x *ListGroupsRequest) String() string {
 func (*ListGroupsRequest) ProtoMessage() {}
 
 func (x *ListGroupsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[82]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5267,7 +5497,7 @@ func (x *ListGroupsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGroupsRequest.ProtoReflect.Descriptor instead.
 func (*ListGroupsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{82}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{83}
 }
 
 // ListGroupsResponse carries every group
@@ -5280,7 +5510,7 @@ type ListGroupsResponse struct {
 
 func (x *ListGroupsResponse) Reset() {
 	*x = ListGroupsResponse{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[83]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5292,7 +5522,7 @@ func (x *ListGroupsResponse) String() string {
 func (*ListGroupsResponse) ProtoMessage() {}
 
 func (x *ListGroupsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[83]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5305,7 +5535,7 @@ func (x *ListGroupsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGroupsResponse.ProtoReflect.Descriptor instead.
 func (*ListGroupsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{83}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *ListGroupsResponse) GetGroups() []*GroupInfo {
@@ -5322,13 +5552,14 @@ type UpdateGroupRequest struct {
 	Name                       *string                `protobuf:"bytes,2,opt,name=name,proto3,oneof" json:"name,omitempty"`
 	SubscriptionAutoRefresh    *bool                  `protobuf:"varint,3,opt,name=subscription_auto_refresh,json=subscriptionAutoRefresh,proto3,oneof" json:"subscription_auto_refresh,omitempty"`          // subscription groups only
 	SubscriptionRefreshMinutes *int32                 `protobuf:"varint,4,opt,name=subscription_refresh_minutes,json=subscriptionRefreshMinutes,proto3,oneof" json:"subscription_refresh_minutes,omitempty"` // subscription groups only
+	SubscriptionUrl            *string                `protobuf:"bytes,5,opt,name=subscription_url,json=subscriptionUrl,proto3,oneof" json:"subscription_url,omitempty"`                                     // subscription groups only: follow this URL instead, fetched first and refreshed into every member
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *UpdateGroupRequest) Reset() {
 	*x = UpdateGroupRequest{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[84]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5340,7 +5571,7 @@ func (x *UpdateGroupRequest) String() string {
 func (*UpdateGroupRequest) ProtoMessage() {}
 
 func (x *UpdateGroupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[84]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5353,7 +5584,7 @@ func (x *UpdateGroupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateGroupRequest.ProtoReflect.Descriptor instead.
 func (*UpdateGroupRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{84}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *UpdateGroupRequest) GetGroupId() string {
@@ -5384,6 +5615,13 @@ func (x *UpdateGroupRequest) GetSubscriptionRefreshMinutes() int32 {
 	return 0
 }
 
+func (x *UpdateGroupRequest) GetSubscriptionUrl() string {
+	if x != nil && x.SubscriptionUrl != nil {
+		return *x.SubscriptionUrl
+	}
+	return ""
+}
+
 // UpdateGroupResponse is sent in reply to UpdateGroupRequest
 type UpdateGroupResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -5394,7 +5632,7 @@ type UpdateGroupResponse struct {
 
 func (x *UpdateGroupResponse) Reset() {
 	*x = UpdateGroupResponse{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[85]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5406,7 +5644,7 @@ func (x *UpdateGroupResponse) String() string {
 func (*UpdateGroupResponse) ProtoMessage() {}
 
 func (x *UpdateGroupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[85]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5419,7 +5657,7 @@ func (x *UpdateGroupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateGroupResponse.ProtoReflect.Descriptor instead.
 func (*UpdateGroupResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{85}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *UpdateGroupResponse) GetError() string {
@@ -5442,7 +5680,7 @@ type DeleteGroupRequest struct {
 
 func (x *DeleteGroupRequest) Reset() {
 	*x = DeleteGroupRequest{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[86]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5454,7 +5692,7 @@ func (x *DeleteGroupRequest) String() string {
 func (*DeleteGroupRequest) ProtoMessage() {}
 
 func (x *DeleteGroupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[86]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5467,7 +5705,7 @@ func (x *DeleteGroupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteGroupRequest.ProtoReflect.Descriptor instead.
 func (*DeleteGroupRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{86}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *DeleteGroupRequest) GetGroupId() string {
@@ -5494,7 +5732,7 @@ type DeleteGroupResponse struct {
 
 func (x *DeleteGroupResponse) Reset() {
 	*x = DeleteGroupResponse{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[87]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5506,7 +5744,7 @@ func (x *DeleteGroupResponse) String() string {
 func (*DeleteGroupResponse) ProtoMessage() {}
 
 func (x *DeleteGroupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[87]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5519,7 +5757,7 @@ func (x *DeleteGroupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteGroupResponse.ProtoReflect.Descriptor instead.
 func (*DeleteGroupResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{87}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *DeleteGroupResponse) GetError() string {
@@ -5540,7 +5778,7 @@ type RefreshGroupRequest struct {
 
 func (x *RefreshGroupRequest) Reset() {
 	*x = RefreshGroupRequest{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[88]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5552,7 +5790,7 @@ func (x *RefreshGroupRequest) String() string {
 func (*RefreshGroupRequest) ProtoMessage() {}
 
 func (x *RefreshGroupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[88]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5565,7 +5803,7 @@ func (x *RefreshGroupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshGroupRequest.ProtoReflect.Descriptor instead.
 func (*RefreshGroupRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{88}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *RefreshGroupRequest) GetGroupId() string {
@@ -5586,7 +5824,7 @@ type RefreshGroupResponse struct {
 
 func (x *RefreshGroupResponse) Reset() {
 	*x = RefreshGroupResponse{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[89]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5598,7 +5836,7 @@ func (x *RefreshGroupResponse) String() string {
 func (*RefreshGroupResponse) ProtoMessage() {}
 
 func (x *RefreshGroupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[89]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5611,7 +5849,7 @@ func (x *RefreshGroupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshGroupResponse.ProtoReflect.Descriptor instead.
 func (*RefreshGroupResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{89}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *RefreshGroupResponse) GetGroup() *GroupInfo {
@@ -5639,7 +5877,7 @@ type GroupEvent struct {
 
 func (x *GroupEvent) Reset() {
 	*x = GroupEvent{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[90]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5651,7 +5889,7 @@ func (x *GroupEvent) String() string {
 func (*GroupEvent) ProtoMessage() {}
 
 func (x *GroupEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[90]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5664,7 +5902,7 @@ func (x *GroupEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GroupEvent.ProtoReflect.Descriptor instead.
 func (*GroupEvent) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{90}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *GroupEvent) GetEventType() GroupEventType {
@@ -5695,7 +5933,7 @@ type VkAccountInfo struct {
 
 func (x *VkAccountInfo) Reset() {
 	*x = VkAccountInfo{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[91]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5707,7 +5945,7 @@ func (x *VkAccountInfo) String() string {
 func (*VkAccountInfo) ProtoMessage() {}
 
 func (x *VkAccountInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[91]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5720,7 +5958,7 @@ func (x *VkAccountInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VkAccountInfo.ProtoReflect.Descriptor instead.
 func (*VkAccountInfo) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{91}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *VkAccountInfo) GetId() string {
@@ -5767,7 +6005,7 @@ type ListVkAccountsRequest struct {
 
 func (x *ListVkAccountsRequest) Reset() {
 	*x = ListVkAccountsRequest{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[92]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5779,7 +6017,7 @@ func (x *ListVkAccountsRequest) String() string {
 func (*ListVkAccountsRequest) ProtoMessage() {}
 
 func (x *ListVkAccountsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[92]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5792,7 +6030,7 @@ func (x *ListVkAccountsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVkAccountsRequest.ProtoReflect.Descriptor instead.
 func (*ListVkAccountsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{92}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{93}
 }
 
 // ListVkAccountsResponse carries the VK accounts in the order they are tried
@@ -5806,7 +6044,7 @@ type ListVkAccountsResponse struct {
 
 func (x *ListVkAccountsResponse) Reset() {
 	*x = ListVkAccountsResponse{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[93]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5818,7 +6056,7 @@ func (x *ListVkAccountsResponse) String() string {
 func (*ListVkAccountsResponse) ProtoMessage() {}
 
 func (x *ListVkAccountsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[93]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5831,7 +6069,7 @@ func (x *ListVkAccountsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVkAccountsResponse.ProtoReflect.Descriptor instead.
 func (*ListVkAccountsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{93}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *ListVkAccountsResponse) GetAccounts() []*VkAccountInfo {
@@ -5848,6 +6086,284 @@ func (x *ListVkAccountsResponse) GetError() string {
 	return ""
 }
 
+// DeleteVkAccountRequest removes a VK account, a VK_ACCOUNT_EVENT_TYPE_DELETED event follows
+type DeleteVkAccountRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteVkAccountRequest) Reset() {
+	*x = DeleteVkAccountRequest{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[95]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteVkAccountRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteVkAccountRequest) ProtoMessage() {}
+
+func (x *DeleteVkAccountRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[95]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteVkAccountRequest.ProtoReflect.Descriptor instead.
+func (*DeleteVkAccountRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{95}
+}
+
+func (x *DeleteVkAccountRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+// DeleteVkAccountResponse is sent in reply to DeleteVkAccountRequest
+type DeleteVkAccountResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Error         string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteVkAccountResponse) Reset() {
+	*x = DeleteVkAccountResponse{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[96]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteVkAccountResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteVkAccountResponse) ProtoMessage() {}
+
+func (x *DeleteVkAccountResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[96]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteVkAccountResponse.ProtoReflect.Descriptor instead.
+func (*DeleteVkAccountResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{96}
+}
+
+func (x *DeleteVkAccountResponse) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+// RefreshVkAccountsRequest refreshes the cookies of the listed accounts now, every account when none is listed
+type RefreshVkAccountsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccountIds    []string               `protobuf:"bytes,1,rep,name=account_ids,json=accountIds,proto3" json:"account_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefreshVkAccountsRequest) Reset() {
+	*x = RefreshVkAccountsRequest{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[97]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefreshVkAccountsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefreshVkAccountsRequest) ProtoMessage() {}
+
+func (x *RefreshVkAccountsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[97]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefreshVkAccountsRequest.ProtoReflect.Descriptor instead.
+func (*RefreshVkAccountsRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{97}
+}
+
+func (x *RefreshVkAccountsRequest) GetAccountIds() []string {
+	if x != nil {
+		return x.AccountIds
+	}
+	return nil
+}
+
+// RefreshVkAccountsResponse carries the accounts as they stand afterwards and why each failed one did
+type RefreshVkAccountsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Accounts      []*VkAccountInfo       `protobuf:"bytes,1,rep,name=accounts,proto3" json:"accounts,omitempty"`
+	Errors        map[string]string      `protobuf:"bytes,2,rep,name=errors,proto3" json:"errors,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // account ID to why its refresh failed
+	Error         string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefreshVkAccountsResponse) Reset() {
+	*x = RefreshVkAccountsResponse{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[98]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefreshVkAccountsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefreshVkAccountsResponse) ProtoMessage() {}
+
+func (x *RefreshVkAccountsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[98]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefreshVkAccountsResponse.ProtoReflect.Descriptor instead.
+func (*RefreshVkAccountsResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{98}
+}
+
+func (x *RefreshVkAccountsResponse) GetAccounts() []*VkAccountInfo {
+	if x != nil {
+		return x.Accounts
+	}
+	return nil
+}
+
+func (x *RefreshVkAccountsResponse) GetErrors() map[string]string {
+	if x != nil {
+		return x.Errors
+	}
+	return nil
+}
+
+func (x *RefreshVkAccountsResponse) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+// GetVersionRequest requests the version of the service
+type GetVersionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetVersionRequest) Reset() {
+	*x = GetVersionRequest{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[99]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetVersionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetVersionRequest) ProtoMessage() {}
+
+func (x *GetVersionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[99]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetVersionRequest.ProtoReflect.Descriptor instead.
+func (*GetVersionRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{99}
+}
+
+// GetVersionResponse carries the version of the service
+type GetVersionResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       string                 `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetVersionResponse) Reset() {
+	*x = GetVersionResponse{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[100]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetVersionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetVersionResponse) ProtoMessage() {}
+
+func (x *GetVersionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[100]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetVersionResponse.ProtoReflect.Descriptor instead.
+func (*GetVersionResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{100}
+}
+
+func (x *GetVersionResponse) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
 // ReorderVkAccountsRequest moves the listed accounts to the front in the given order, the rest keep their order after them
 type ReorderVkAccountsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -5858,7 +6374,7 @@ type ReorderVkAccountsRequest struct {
 
 func (x *ReorderVkAccountsRequest) Reset() {
 	*x = ReorderVkAccountsRequest{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[94]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5870,7 +6386,7 @@ func (x *ReorderVkAccountsRequest) String() string {
 func (*ReorderVkAccountsRequest) ProtoMessage() {}
 
 func (x *ReorderVkAccountsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[94]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5883,7 +6399,7 @@ func (x *ReorderVkAccountsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReorderVkAccountsRequest.ProtoReflect.Descriptor instead.
 func (*ReorderVkAccountsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{94}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *ReorderVkAccountsRequest) GetAccountIds() []string {
@@ -5904,7 +6420,7 @@ type ReorderVkAccountsResponse struct {
 
 func (x *ReorderVkAccountsResponse) Reset() {
 	*x = ReorderVkAccountsResponse{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[95]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5916,7 +6432,7 @@ func (x *ReorderVkAccountsResponse) String() string {
 func (*ReorderVkAccountsResponse) ProtoMessage() {}
 
 func (x *ReorderVkAccountsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[95]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5929,7 +6445,7 @@ func (x *ReorderVkAccountsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReorderVkAccountsResponse.ProtoReflect.Descriptor instead.
 func (*ReorderVkAccountsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{95}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *ReorderVkAccountsResponse) GetAccounts() []*VkAccountInfo {
@@ -5957,7 +6473,7 @@ type VkAccountEvent struct {
 
 func (x *VkAccountEvent) Reset() {
 	*x = VkAccountEvent{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[96]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5969,7 +6485,7 @@ func (x *VkAccountEvent) String() string {
 func (*VkAccountEvent) ProtoMessage() {}
 
 func (x *VkAccountEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[96]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5982,7 +6498,7 @@ func (x *VkAccountEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VkAccountEvent.ProtoReflect.Descriptor instead.
 func (*VkAccountEvent) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{96}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *VkAccountEvent) GetEventType() VkAccountEventType {
@@ -5999,6 +6515,682 @@ func (x *VkAccountEvent) GetAccount() *VkAccountInfo {
 	return nil
 }
 
+// GenerateClientConfigRequest builds a client config for a user out of the server instances the service runs
+type GenerateClientConfigRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserUuid      string                 `protobuf:"bytes,1,opt,name=user_uuid,json=userUuid,proto3" json:"user_uuid,omitempty"`
+	RouteIds      []string               `protobuf:"bytes,2,rep,name=route_ids,json=routeIds,proto3" json:"route_ids,omitempty"`    // routes to include, every route the user may use when empty
+	ServerIds     []string               `protobuf:"bytes,3,rep,name=server_ids,json=serverIds,proto3" json:"server_ids,omitempty"` // only include these servers, every one when empty
+	Json          bool                   `protobuf:"varint,4,opt,name=json,proto3" json:"json,omitempty"`                           // reply with JSON instead of a turnable:// URL
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GenerateClientConfigRequest) Reset() {
+	*x = GenerateClientConfigRequest{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[104]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GenerateClientConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GenerateClientConfigRequest) ProtoMessage() {}
+
+func (x *GenerateClientConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[104]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GenerateClientConfigRequest.ProtoReflect.Descriptor instead.
+func (*GenerateClientConfigRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{104}
+}
+
+func (x *GenerateClientConfigRequest) GetUserUuid() string {
+	if x != nil {
+		return x.UserUuid
+	}
+	return ""
+}
+
+func (x *GenerateClientConfigRequest) GetRouteIds() []string {
+	if x != nil {
+		return x.RouteIds
+	}
+	return nil
+}
+
+func (x *GenerateClientConfigRequest) GetServerIds() []string {
+	if x != nil {
+		return x.ServerIds
+	}
+	return nil
+}
+
+func (x *GenerateClientConfigRequest) GetJson() bool {
+	if x != nil {
+		return x.Json
+	}
+	return false
+}
+
+// GenerateClientConfigResponse carries the generated config or an error
+type GenerateClientConfigResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Config        string                 `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
+	Error         string                 `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GenerateClientConfigResponse) Reset() {
+	*x = GenerateClientConfigResponse{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[105]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GenerateClientConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GenerateClientConfigResponse) ProtoMessage() {}
+
+func (x *GenerateClientConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[105]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GenerateClientConfigResponse.ProtoReflect.Descriptor instead.
+func (*GenerateClientConfigResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{105}
+}
+
+func (x *GenerateClientConfigResponse) GetConfig() string {
+	if x != nil {
+		return x.Config
+	}
+	return ""
+}
+
+func (x *GenerateClientConfigResponse) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+// GenerateKeypairRequest asks for a new ML-KEM-768 key pair
+type GenerateKeypairRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GenerateKeypairRequest) Reset() {
+	*x = GenerateKeypairRequest{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[106]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GenerateKeypairRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GenerateKeypairRequest) ProtoMessage() {}
+
+func (x *GenerateKeypairRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[106]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GenerateKeypairRequest.ProtoReflect.Descriptor instead.
+func (*GenerateKeypairRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{106}
+}
+
+// GenerateKeypairResponse carries the new key pair
+type GenerateKeypairResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PubKey        string                 `protobuf:"bytes,1,opt,name=pub_key,json=pubKey,proto3" json:"pub_key,omitempty"`
+	PrivKey       string                 `protobuf:"bytes,2,opt,name=priv_key,json=privKey,proto3" json:"priv_key,omitempty"`
+	Error         string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GenerateKeypairResponse) Reset() {
+	*x = GenerateKeypairResponse{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[107]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GenerateKeypairResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GenerateKeypairResponse) ProtoMessage() {}
+
+func (x *GenerateKeypairResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[107]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GenerateKeypairResponse.ProtoReflect.Descriptor instead.
+func (*GenerateKeypairResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{107}
+}
+
+func (x *GenerateKeypairResponse) GetPubKey() string {
+	if x != nil {
+		return x.PubKey
+	}
+	return ""
+}
+
+func (x *GenerateKeypairResponse) GetPrivKey() string {
+	if x != nil {
+		return x.PrivKey
+	}
+	return ""
+}
+
+func (x *GenerateKeypairResponse) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+// CalculateMtuRequest asks for the MTU left for tunneled traffic
+type CalculateMtuRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Config        string                 `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`                   // client config JSON or URL, a TURN platform with no cloak is assumed when empty
+	BaseMtu       int32                  `protobuf:"varint,2,opt,name=base_mtu,json=baseMtu,proto3" json:"base_mtu,omitempty"` // MTU of the underlying link, 576 to 65535
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CalculateMtuRequest) Reset() {
+	*x = CalculateMtuRequest{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[108]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CalculateMtuRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CalculateMtuRequest) ProtoMessage() {}
+
+func (x *CalculateMtuRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[108]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CalculateMtuRequest.ProtoReflect.Descriptor instead.
+func (*CalculateMtuRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{108}
+}
+
+func (x *CalculateMtuRequest) GetConfig() string {
+	if x != nil {
+		return x.Config
+	}
+	return ""
+}
+
+func (x *CalculateMtuRequest) GetBaseMtu() int32 {
+	if x != nil {
+		return x.BaseMtu
+	}
+	return 0
+}
+
+// MtuLayer is one layer's share of the per-packet overhead
+type MtuLayer struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Overhead      int32                  `protobuf:"varint,2,opt,name=overhead,proto3" json:"overhead,omitempty"` // bytes
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MtuLayer) Reset() {
+	*x = MtuLayer{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[109]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MtuLayer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MtuLayer) ProtoMessage() {}
+
+func (x *MtuLayer) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[109]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MtuLayer.ProtoReflect.Descriptor instead.
+func (*MtuLayer) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{109}
+}
+
+func (x *MtuLayer) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *MtuLayer) GetOverhead() int32 {
+	if x != nil {
+		return x.Overhead
+	}
+	return 0
+}
+
+// MtuReport is the overhead breakdown of one way of reaching a server
+type MtuReport struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ServerId      string                 `protobuf:"bytes,1,opt,name=server_id,json=serverId,proto3" json:"server_id,omitempty"`       // empty for the generic stack
+	PlatformId    string                 `protobuf:"bytes,2,opt,name=platform_id,json=platformId,proto3" json:"platform_id,omitempty"` // empty for the generic stack
+	LinkMtu       int32                  `protobuf:"varint,3,opt,name=link_mtu,json=linkMtu,proto3" json:"link_mtu,omitempty"`
+	Layers        []*MtuLayer            `protobuf:"bytes,4,rep,name=layers,proto3" json:"layers,omitempty"`      // from the wire inwards
+	Datagram      int32                  `protobuf:"varint,5,opt,name=datagram,proto3" json:"datagram,omitempty"` // largest datagram a UDP route carries
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MtuReport) Reset() {
+	*x = MtuReport{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[110]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MtuReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MtuReport) ProtoMessage() {}
+
+func (x *MtuReport) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[110]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MtuReport.ProtoReflect.Descriptor instead.
+func (*MtuReport) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{110}
+}
+
+func (x *MtuReport) GetServerId() string {
+	if x != nil {
+		return x.ServerId
+	}
+	return ""
+}
+
+func (x *MtuReport) GetPlatformId() string {
+	if x != nil {
+		return x.PlatformId
+	}
+	return ""
+}
+
+func (x *MtuReport) GetLinkMtu() int32 {
+	if x != nil {
+		return x.LinkMtu
+	}
+	return 0
+}
+
+func (x *MtuReport) GetLayers() []*MtuLayer {
+	if x != nil {
+		return x.Layers
+	}
+	return nil
+}
+
+func (x *MtuReport) GetDatagram() int32 {
+	if x != nil {
+		return x.Datagram
+	}
+	return 0
+}
+
+// CalculateMtuResponse carries the reports and the worst case across them
+type CalculateMtuResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Reports       []*MtuReport           `protobuf:"bytes,1,rep,name=reports,proto3" json:"reports,omitempty"`
+	Datagram      int32                  `protobuf:"varint,2,opt,name=datagram,proto3" json:"datagram,omitempty"` // largest datagram that fits on every platform
+	WireguardMtu  int32                  `protobuf:"varint,3,opt,name=wireguard_mtu,json=wireguardMtu,proto3" json:"wireguard_mtu,omitempty"`
+	Error         string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CalculateMtuResponse) Reset() {
+	*x = CalculateMtuResponse{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[111]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CalculateMtuResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CalculateMtuResponse) ProtoMessage() {}
+
+func (x *CalculateMtuResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[111]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CalculateMtuResponse.ProtoReflect.Descriptor instead.
+func (*CalculateMtuResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{111}
+}
+
+func (x *CalculateMtuResponse) GetReports() []*MtuReport {
+	if x != nil {
+		return x.Reports
+	}
+	return nil
+}
+
+func (x *CalculateMtuResponse) GetDatagram() int32 {
+	if x != nil {
+		return x.Datagram
+	}
+	return 0
+}
+
+func (x *CalculateMtuResponse) GetWireguardMtu() int32 {
+	if x != nil {
+		return x.WireguardMtu
+	}
+	return 0
+}
+
+func (x *CalculateMtuResponse) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+// CacheDnsRequest warms up the DNS cache
+type CacheDnsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CacheDnsRequest) Reset() {
+	*x = CacheDnsRequest{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[112]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CacheDnsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CacheDnsRequest) ProtoMessage() {}
+
+func (x *CacheDnsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[112]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CacheDnsRequest.ProtoReflect.Descriptor instead.
+func (*CacheDnsRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{112}
+}
+
+// CacheDnsResponse is sent in reply to CacheDnsRequest
+type CacheDnsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Error         string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CacheDnsResponse) Reset() {
+	*x = CacheDnsResponse{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[113]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CacheDnsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CacheDnsResponse) ProtoMessage() {}
+
+func (x *CacheDnsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[113]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CacheDnsResponse.ProtoReflect.Descriptor instead.
+func (*CacheDnsResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{113}
+}
+
+func (x *CacheDnsResponse) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+// ProbeRequest checks which services are reachable under whitelists
+type ProbeRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Services       string                 `protobuf:"bytes,1,opt,name=services,proto3" json:"services,omitempty"`                                    // one service per line as <name> <url1> [url2...], turn:IP[:port] and tcp:IP:port also work, text after # is ignored
+	Parallel       int32                  `protobuf:"varint,2,opt,name=parallel,proto3" json:"parallel,omitempty"`                                   // connections to make at once, 64 when 0
+	TimeoutSeconds int32                  `protobuf:"varint,3,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"` // timeout of one request, 5 when 0
+	Force          bool                   `protobuf:"varint,4,opt,name=force,proto3" json:"force,omitempty"`                                         // skip the whitelist check
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ProbeRequest) Reset() {
+	*x = ProbeRequest{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[114]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProbeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProbeRequest) ProtoMessage() {}
+
+func (x *ProbeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[114]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProbeRequest.ProtoReflect.Descriptor instead.
+func (*ProbeRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{114}
+}
+
+func (x *ProbeRequest) GetServices() string {
+	if x != nil {
+		return x.Services
+	}
+	return ""
+}
+
+func (x *ProbeRequest) GetParallel() int32 {
+	if x != nil {
+		return x.Parallel
+	}
+	return 0
+}
+
+func (x *ProbeRequest) GetTimeoutSeconds() int32 {
+	if x != nil {
+		return x.TimeoutSeconds
+	}
+	return 0
+}
+
+func (x *ProbeRequest) GetForce() bool {
+	if x != nil {
+		return x.Force
+	}
+	return false
+}
+
+// ProbeResponse carries one JSON object per service
+type ProbeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Results       string                 `protobuf:"bytes,1,opt,name=results,proto3" json:"results,omitempty"` // JSON lines in the order services finished
+	Error         string                 `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProbeResponse) Reset() {
+	*x = ProbeResponse{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[115]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProbeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProbeResponse) ProtoMessage() {}
+
+func (x *ProbeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[115]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProbeResponse.ProtoReflect.Descriptor instead.
+func (*ProbeResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{115}
+}
+
+func (x *ProbeResponse) GetResults() string {
+	if x != nil {
+		return x.Results
+	}
+	return ""
+}
+
+func (x *ProbeResponse) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
 // ErrorResponse returns a fatal protocol-level error
 type ErrorResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -6009,7 +7201,7 @@ type ErrorResponse struct {
 
 func (x *ErrorResponse) Reset() {
 	*x = ErrorResponse{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[97]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6021,7 +7213,7 @@ func (x *ErrorResponse) String() string {
 func (*ErrorResponse) ProtoMessage() {}
 
 func (x *ErrorResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[97]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6034,7 +7226,7 @@ func (x *ErrorResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ErrorResponse.ProtoReflect.Descriptor instead.
 func (*ErrorResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{97}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *ErrorResponse) GetMessage() string {
@@ -6087,6 +7279,14 @@ type Request struct {
 	//	*Request_ListGroups
 	//	*Request_UpdateGroup
 	//	*Request_DeleteGroup
+	//	*Request_DeleteVkAccount
+	//	*Request_RefreshVkAccounts
+	//	*Request_GetVersion
+	//	*Request_GenerateClientConfig
+	//	*Request_GenerateKeypair
+	//	*Request_CalculateMtu
+	//	*Request_CacheDns
+	//	*Request_Probe
 	Payload       isRequest_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6094,7 +7294,7 @@ type Request struct {
 
 func (x *Request) Reset() {
 	*x = Request{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[98]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6106,7 +7306,7 @@ func (x *Request) String() string {
 func (*Request) ProtoMessage() {}
 
 func (x *Request) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[98]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6119,7 +7319,7 @@ func (x *Request) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Request.ProtoReflect.Descriptor instead.
 func (*Request) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{98}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *Request) GetRequestId() uint64 {
@@ -6460,6 +7660,78 @@ func (x *Request) GetDeleteGroup() *DeleteGroupRequest {
 	return nil
 }
 
+func (x *Request) GetDeleteVkAccount() *DeleteVkAccountRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*Request_DeleteVkAccount); ok {
+			return x.DeleteVkAccount
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetRefreshVkAccounts() *RefreshVkAccountsRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*Request_RefreshVkAccounts); ok {
+			return x.RefreshVkAccounts
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetGetVersion() *GetVersionRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*Request_GetVersion); ok {
+			return x.GetVersion
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetGenerateClientConfig() *GenerateClientConfigRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*Request_GenerateClientConfig); ok {
+			return x.GenerateClientConfig
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetGenerateKeypair() *GenerateKeypairRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*Request_GenerateKeypair); ok {
+			return x.GenerateKeypair
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetCalculateMtu() *CalculateMtuRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*Request_CalculateMtu); ok {
+			return x.CalculateMtu
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetCacheDns() *CacheDnsRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*Request_CacheDns); ok {
+			return x.CacheDns
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetProbe() *ProbeRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*Request_Probe); ok {
+			return x.Probe
+		}
+	}
+	return nil
+}
+
 type isRequest_Payload interface {
 	isRequest_Payload()
 }
@@ -6608,6 +7880,38 @@ type Request_DeleteGroup struct {
 	DeleteGroup *DeleteGroupRequest `protobuf:"bytes,42,opt,name=delete_group,json=deleteGroup,proto3,oneof"`
 }
 
+type Request_DeleteVkAccount struct {
+	DeleteVkAccount *DeleteVkAccountRequest `protobuf:"bytes,43,opt,name=delete_vk_account,json=deleteVkAccount,proto3,oneof"`
+}
+
+type Request_RefreshVkAccounts struct {
+	RefreshVkAccounts *RefreshVkAccountsRequest `protobuf:"bytes,44,opt,name=refresh_vk_accounts,json=refreshVkAccounts,proto3,oneof"`
+}
+
+type Request_GetVersion struct {
+	GetVersion *GetVersionRequest `protobuf:"bytes,45,opt,name=get_version,json=getVersion,proto3,oneof"`
+}
+
+type Request_GenerateClientConfig struct {
+	GenerateClientConfig *GenerateClientConfigRequest `protobuf:"bytes,46,opt,name=generate_client_config,json=generateClientConfig,proto3,oneof"`
+}
+
+type Request_GenerateKeypair struct {
+	GenerateKeypair *GenerateKeypairRequest `protobuf:"bytes,47,opt,name=generate_keypair,json=generateKeypair,proto3,oneof"`
+}
+
+type Request_CalculateMtu struct {
+	CalculateMtu *CalculateMtuRequest `protobuf:"bytes,48,opt,name=calculate_mtu,json=calculateMtu,proto3,oneof"`
+}
+
+type Request_CacheDns struct {
+	CacheDns *CacheDnsRequest `protobuf:"bytes,49,opt,name=cache_dns,json=cacheDns,proto3,oneof"`
+}
+
+type Request_Probe struct {
+	Probe *ProbeRequest `protobuf:"bytes,50,opt,name=probe,proto3,oneof"`
+}
+
 func (*Request_StartServer) isRequest_Payload() {}
 
 func (*Request_StartClient) isRequest_Payload() {}
@@ -6680,6 +7984,22 @@ func (*Request_UpdateGroup) isRequest_Payload() {}
 
 func (*Request_DeleteGroup) isRequest_Payload() {}
 
+func (*Request_DeleteVkAccount) isRequest_Payload() {}
+
+func (*Request_RefreshVkAccounts) isRequest_Payload() {}
+
+func (*Request_GetVersion) isRequest_Payload() {}
+
+func (*Request_GenerateClientConfig) isRequest_Payload() {}
+
+func (*Request_GenerateKeypair) isRequest_Payload() {}
+
+func (*Request_CalculateMtu) isRequest_Payload() {}
+
+func (*Request_CacheDns) isRequest_Payload() {}
+
+func (*Request_Probe) isRequest_Payload() {}
+
 // Response is a service-to-client message, request_id is 0 for pushed logs and events
 type Response struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
@@ -6728,6 +8048,14 @@ type Response struct {
 	//	*Response_UpdateGroup
 	//	*Response_DeleteGroup
 	//	*Response_GroupEvent
+	//	*Response_DeleteVkAccount
+	//	*Response_RefreshVkAccounts
+	//	*Response_GetVersion
+	//	*Response_GenerateClientConfig
+	//	*Response_GenerateKeypair
+	//	*Response_CalculateMtu
+	//	*Response_CacheDns
+	//	*Response_Probe
 	Payload       isResponse_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6735,7 +8063,7 @@ type Response struct {
 
 func (x *Response) Reset() {
 	*x = Response{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[99]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6747,7 +8075,7 @@ func (x *Response) String() string {
 func (*Response) ProtoMessage() {}
 
 func (x *Response) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[99]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6760,7 +8088,7 @@ func (x *Response) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Response.ProtoReflect.Descriptor instead.
 func (*Response) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{99}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *Response) GetRequestId() uint64 {
@@ -7155,6 +8483,78 @@ func (x *Response) GetGroupEvent() *GroupEvent {
 	return nil
 }
 
+func (x *Response) GetDeleteVkAccount() *DeleteVkAccountResponse {
+	if x != nil {
+		if x, ok := x.Payload.(*Response_DeleteVkAccount); ok {
+			return x.DeleteVkAccount
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetRefreshVkAccounts() *RefreshVkAccountsResponse {
+	if x != nil {
+		if x, ok := x.Payload.(*Response_RefreshVkAccounts); ok {
+			return x.RefreshVkAccounts
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetGetVersion() *GetVersionResponse {
+	if x != nil {
+		if x, ok := x.Payload.(*Response_GetVersion); ok {
+			return x.GetVersion
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetGenerateClientConfig() *GenerateClientConfigResponse {
+	if x != nil {
+		if x, ok := x.Payload.(*Response_GenerateClientConfig); ok {
+			return x.GenerateClientConfig
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetGenerateKeypair() *GenerateKeypairResponse {
+	if x != nil {
+		if x, ok := x.Payload.(*Response_GenerateKeypair); ok {
+			return x.GenerateKeypair
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetCalculateMtu() *CalculateMtuResponse {
+	if x != nil {
+		if x, ok := x.Payload.(*Response_CalculateMtu); ok {
+			return x.CalculateMtu
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetCacheDns() *CacheDnsResponse {
+	if x != nil {
+		if x, ok := x.Payload.(*Response_CacheDns); ok {
+			return x.CacheDns
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetProbe() *ProbeResponse {
+	if x != nil {
+		if x, ok := x.Payload.(*Response_Probe); ok {
+			return x.Probe
+		}
+	}
+	return nil
+}
+
 type isResponse_Payload interface {
 	isResponse_Payload()
 }
@@ -7327,6 +8727,38 @@ type Response_GroupEvent struct {
 	GroupEvent *GroupEvent `protobuf:"bytes,48,opt,name=group_event,json=groupEvent,proto3,oneof"`
 }
 
+type Response_DeleteVkAccount struct {
+	DeleteVkAccount *DeleteVkAccountResponse `protobuf:"bytes,49,opt,name=delete_vk_account,json=deleteVkAccount,proto3,oneof"`
+}
+
+type Response_RefreshVkAccounts struct {
+	RefreshVkAccounts *RefreshVkAccountsResponse `protobuf:"bytes,50,opt,name=refresh_vk_accounts,json=refreshVkAccounts,proto3,oneof"`
+}
+
+type Response_GetVersion struct {
+	GetVersion *GetVersionResponse `protobuf:"bytes,51,opt,name=get_version,json=getVersion,proto3,oneof"`
+}
+
+type Response_GenerateClientConfig struct {
+	GenerateClientConfig *GenerateClientConfigResponse `protobuf:"bytes,52,opt,name=generate_client_config,json=generateClientConfig,proto3,oneof"`
+}
+
+type Response_GenerateKeypair struct {
+	GenerateKeypair *GenerateKeypairResponse `protobuf:"bytes,53,opt,name=generate_keypair,json=generateKeypair,proto3,oneof"`
+}
+
+type Response_CalculateMtu struct {
+	CalculateMtu *CalculateMtuResponse `protobuf:"bytes,54,opt,name=calculate_mtu,json=calculateMtu,proto3,oneof"`
+}
+
+type Response_CacheDns struct {
+	CacheDns *CacheDnsResponse `protobuf:"bytes,55,opt,name=cache_dns,json=cacheDns,proto3,oneof"`
+}
+
+type Response_Probe struct {
+	Probe *ProbeResponse `protobuf:"bytes,56,opt,name=probe,proto3,oneof"`
+}
+
 func (*Response_StartServer) isResponse_Payload() {}
 
 func (*Response_StartClient) isResponse_Payload() {}
@@ -7411,18 +8843,37 @@ func (*Response_DeleteGroup) isResponse_Payload() {}
 
 func (*Response_GroupEvent) isResponse_Payload() {}
 
+func (*Response_DeleteVkAccount) isResponse_Payload() {}
+
+func (*Response_RefreshVkAccounts) isResponse_Payload() {}
+
+func (*Response_GetVersion) isResponse_Payload() {}
+
+func (*Response_GenerateClientConfig) isResponse_Payload() {}
+
+func (*Response_GenerateKeypair) isResponse_Payload() {}
+
+func (*Response_CalculateMtu) isResponse_Payload() {}
+
+func (*Response_CacheDns) isResponse_Payload() {}
+
+func (*Response_Probe) isResponse_Payload() {}
+
 var File_pkg_service_proto_service_proto protoreflect.FileDescriptor
 
 const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\n" +
-	"\x1fpkg/service/proto/service.proto\x12\x13turnable.service.v1\"\xdf\x01\n" +
+	"\x1fpkg/service/proto/service.proto\x12\x13turnable.service.v1\"\xcd\x02\n" +
 	"\fInstanceInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x125\n" +
 	"\x04type\x18\x02 \x01(\x0e2!.turnable.service.v1.InstanceTypeR\x04type\x12;\n" +
 	"\x06status\x18\x03 \x01(\x0e2#.turnable.service.v1.InstanceStatusR\x06status\x12\x12\n" +
 	"\x04name\x18\x04 \x01(\tR\x04name\x12\x1c\n" +
 	"\tautostart\x18\x05 \x01(\bR\tautostart\x12\x19\n" +
-	"\bgroup_id\x18\x06 \x01(\tR\agroupId\"\xd3\x01\n" +
+	"\bgroup_id\x18\x06 \x01(\tR\agroupId\x12\x14\n" +
+	"\x05error\x18\a \x01(\tR\x05error\x12(\n" +
+	"\x10active_server_id\x18\b \x01(\tR\x0eactiveServerId\x12,\n" +
+	"\x12active_platform_id\x18\t \x01(\tR\x10activePlatformId\"\xd3\x01\n" +
 	"\rInstanceEvent\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12\x12\n" +
@@ -7437,13 +8888,15 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x04time\x18\x01 \x01(\x03R\x04time\x12\x14\n" +
 	"\x05level\x18\x02 \x01(\x05R\x05level\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x122\n" +
-	"\x05attrs\x18\x04 \x03(\v2\x1c.turnable.service.v1.LogAttrR\x05attrs\"\x81\x01\n" +
+	"\x05attrs\x18\x04 \x03(\v2\x1c.turnable.service.v1.LogAttrR\x05attrs\"\xa2\x01\n" +
 	"\vServerHello\x12\x14\n" +
 	"\x05magic\x18\x01 \x01(\tR\x05magic\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\rR\aversion\x12#\n" +
 	"\rauth_required\x18\x03 \x01(\bR\fauthRequired\x12\x1d\n" +
 	"\n" +
-	"public_key\x18\x04 \x01(\fR\tpublicKey\"L\n" +
+	"public_key\x18\x04 \x01(\fR\tpublicKey\x12\x1f\n" +
+	"\vapp_version\x18\x05 \x01(\tR\n" +
+	"appVersion\"L\n" +
 	"\vClientHello\x12\x1e\n" +
 	"\n" +
 	"ciphertext\x18\x01 \x01(\fR\n" +
@@ -7466,7 +8919,7 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x13StartServerResponse\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\xe4\x04\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\x85\x05\n" +
 	"\x12StartClientRequest\x12\x16\n" +
 	"\x06config\x18\x01 \x01(\tR\x06config\x12!\n" +
 	"\flisten_addrs\x18\x02 \x03(\tR\vlistenAddrs\x12\x1f\n" +
@@ -7483,13 +8936,12 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	" \x01(\bH\x01R\x17subscriptionAutoRefresh\x88\x01\x01\x12E\n" +
 	"\x1csubscription_refresh_minutes\x18\v \x01(\x05H\x02R\x1asubscriptionRefreshMinutes\x88\x01\x01\x12/\n" +
 	"\x13subscription_option\x18\f \x01(\x05R\x12subscriptionOption\x12\x19\n" +
-	"\bgroup_id\x18\r \x01(\tR\agroupId\x12\x1d\n" +
-	"\n" +
-	"group_name\x18\x0e \x01(\tR\tgroupNameB\n" +
+	"\bgroup_id\x18\r \x01(\tR\agroupId\x128\n" +
+	"\x18subscription_option_name\x18\x0f \x01(\tR\x16subscriptionOptionNameB\n" +
 	"\n" +
 	"\b_retriesB\x1c\n" +
 	"\x1a_subscription_auto_refreshB\x1f\n" +
-	"\x1d_subscription_refresh_minutes\"L\n" +
+	"\x1d_subscription_refresh_minutesJ\x04\b\x0e\x10\x0f\"L\n" +
 	"\x13StartClientResponse\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12\x14\n" +
@@ -7497,14 +8949,19 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x13StopInstanceRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12\x12\n" +
-	"\x04keep\x18\x02 \x01(\bR\x04keep\",\n" +
+	"\x04keep\x18\x02 \x01(\bR\x04keep\"\xce\x01\n" +
 	"\x14StopInstanceResponse\x12\x14\n" +
-	"\x05error\x18\x01 \x01(\tR\x05error\"9\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\x12J\n" +
+	"\x05usage\x18\x02 \x03(\v24.turnable.service.v1.StopInstanceResponse.UsageEntryR\x05usage\x1aT\n" +
+	"\n" +
+	"UsageEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x120\n" +
+	"\x05value\x18\x02 \x01(\v2\x1a.turnable.service.v1.UsageR\x05value:\x028\x01\"9\n" +
 	"\x16RestartInstanceRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\"/\n" +
 	"\x17RestartInstanceResponse\x12\x14\n" +
-	"\x05error\x18\x01 \x01(\tR\x05error\"\x83\x02\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\"\xde\x05\n" +
 	"\x15UpdateInstanceRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12\x17\n" +
@@ -7512,12 +8969,32 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\tautostart\x18\x03 \x01(\bH\x01R\tautostart\x88\x01\x01\x12\x1b\n" +
 	"\x06config\x18\x04 \x01(\tH\x02R\x06config\x88\x01\x01\x12!\n" +
 	"\flisten_addrs\x18\x05 \x03(\tR\vlistenAddrs\x12\x1e\n" +
-	"\bgroup_id\x18\x06 \x01(\tH\x03R\agroupId\x88\x01\x01B\a\n" +
+	"\bgroup_id\x18\x06 \x01(\tH\x03R\agroupId\x88\x01\x01\x12$\n" +
+	"\vplatform_id\x18\a \x01(\tH\x04R\n" +
+	"platformId\x88\x01\x01\x12*\n" +
+	"\x0eforce_platform\x18\b \x01(\bH\x05R\rforcePlatform\x88\x01\x01\x12\x1d\n" +
+	"\aretries\x18\t \x01(\x05H\x06R\aretries\x88\x01\x01\x12#\n" +
+	"\rreset_retries\x18\n" +
+	" \x01(\bR\fresetRetries\x124\n" +
+	"\x13subscription_option\x18\v \x01(\x05H\aR\x12subscriptionOption\x88\x01\x01\x12 \n" +
+	"\tserver_id\x18\f \x01(\tH\bR\bserverId\x88\x01\x01\x12(\n" +
+	"\rprovider_uuid\x18\r \x01(\tH\tR\fproviderUuid\x88\x01\x01\x12=\n" +
+	"\x18subscription_option_name\x18\x0e \x01(\tH\n" +
+	"R\x16subscriptionOptionName\x88\x01\x01B\a\n" +
 	"\x05_nameB\f\n" +
 	"\n" +
 	"_autostartB\t\n" +
 	"\a_configB\v\n" +
-	"\t_group_id\".\n" +
+	"\t_group_idB\x0e\n" +
+	"\f_platform_idB\x11\n" +
+	"\x0f_force_platformB\n" +
+	"\n" +
+	"\b_retriesB\x16\n" +
+	"\x14_subscription_optionB\f\n" +
+	"\n" +
+	"_server_idB\x10\n" +
+	"\x0e_provider_uuidB\x1b\n" +
+	"\x19_subscription_option_name\".\n" +
 	"\x16UpdateInstanceResponse\x12\x14\n" +
 	"\x05error\x18\x01 \x01(\tR\x05error\"\x16\n" +
 	"\x14ListInstancesRequest\"X\n" +
@@ -7574,16 +9051,15 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x06config\x18\x01 \x01(\tR\x06config\"L\n" +
 	"\x1eValidateProviderConfigResponse\x12\x14\n" +
 	"\x05valid\x18\x01 \x01(\bR\x05valid\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\xfe\x01\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xf1\x01\n" +
 	"\tRouteInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
 	"\x06target\x18\x02 \x01(\tR\x06target\x12\x16\n" +
-	"\x06socket\x18\x03 \x01(\tR\x06socket\x12\x1c\n" +
-	"\ttransport\x18\x04 \x01(\tR\ttransport\x12\x1b\n" +
+	"\x06socket\x18\x03 \x01(\tR\x06socket\x12\x1b\n" +
 	"\tport_hint\x18\x05 \x01(\x05R\bportHint\x12\x12\n" +
 	"\x04name\x18\x06 \x01(\tR\x04name\x12J\n" +
 	"\rname_multiple\x18\a \x01(\v2%.turnable.service.v1.NameMultipleInfoR\fnameMultiple\x12\x16\n" +
-	"\x06public\x18\b \x01(\bR\x06public\"\x84\x01\n" +
+	"\x06public\x18\b \x01(\bR\x06publicJ\x04\b\x04\x10\x05R\ttransport\"\x84\x01\n" +
 	"\x10NameMultipleInfo\x12\x1a\n" +
 	"\bstrategy\x18\x01 \x01(\tR\bstrategy\x12\x1c\n" +
 	"\tdelimiter\x18\x02 \x01(\tR\tdelimiter\x12\x1a\n" +
@@ -7638,14 +9114,23 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x05error\x18\x02 \x01(\tR\x05error\"5\n" +
 	"\x12GetInstanceRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
-	"instanceId\"\xe9\x01\n" +
+	"instanceId\"\x9e\x03\n" +
 	"\x13GetInstanceResponse\x125\n" +
 	"\x04info\x18\x01 \x01(\v2!.turnable.service.v1.InstanceInfoR\x04info\x12\x16\n" +
 	"\x06config\x18\x02 \x01(\tR\x06config\x12!\n" +
 	"\flisten_addrs\x18\x03 \x03(\tR\vlistenAddrs\x12\x14\n" +
 	"\x05error\x18\x04 \x01(\tR\x05error\x12\x19\n" +
 	"\bgroup_id\x18\x05 \x01(\tR\agroupId\x12/\n" +
-	"\x13subscription_option\x18\x06 \x01(\x05R\x12subscriptionOption\"+\n" +
+	"\x13subscription_option\x18\x06 \x01(\x05R\x12subscriptionOption\x12\x1f\n" +
+	"\vplatform_id\x18\a \x01(\tR\n" +
+	"platformId\x12%\n" +
+	"\x0eforce_platform\x18\b \x01(\bR\rforcePlatform\x12\x1d\n" +
+	"\aretries\x18\t \x01(\x05H\x00R\aretries\x88\x01\x01\x12\x1b\n" +
+	"\tserver_id\x18\n" +
+	" \x01(\tR\bserverId\x12#\n" +
+	"\rprovider_uuid\x18\v \x01(\tR\fproviderUuidB\n" +
+	"\n" +
+	"\b_retries\"+\n" +
 	"\x05Usage\x12\x0e\n" +
 	"\x02up\x18\x01 \x01(\x03R\x02up\x12\x12\n" +
 	"\x04down\x18\x02 \x01(\x03R\x04down\"\xd0\x01\n" +
@@ -7736,9 +9221,17 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x05error\x18\x01 \x01(\tR\x05error\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x02 \x01(\tR\taccountId\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\"(\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\"\xb1\x01\n" +
+	"\x0fPlatformPreview\x12\x1b\n" +
+	"\tserver_id\x18\x01 \x01(\tR\bserverId\x12\x0e\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\x12\x1a\n" +
+	"\bplatform\x18\x03 \x01(\tR\bplatform\x12\x12\n" +
+	"\x04name\x18\x04 \x01(\tR\x04name\x12\x1a\n" +
+	"\bpriority\x18\x05 \x01(\x05R\bpriority\x12%\n" +
+	"\x0esignaling_only\x18\x06 \x01(\bR\rsignalingOnly\"l\n" +
 	"\x12SubscriptionOption\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\"\xdc\x05\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12B\n" +
+	"\tplatforms\x18\x02 \x03(\v2$.turnable.service.v1.PlatformPreviewR\tplatforms\"\xdc\x05\n" +
 	"\x10SubscriptionInfo\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x1a\n" +
@@ -7789,15 +9282,17 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x05error\x18\x02 \x01(\tR\x05error\"\x13\n" +
 	"\x11ListGroupsRequest\"L\n" +
 	"\x12ListGroupsResponse\x126\n" +
-	"\x06groups\x18\x01 \x03(\v2\x1e.turnable.service.v1.GroupInfoR\x06groups\"\x98\x02\n" +
+	"\x06groups\x18\x01 \x03(\v2\x1e.turnable.service.v1.GroupInfoR\x06groups\"\xdd\x02\n" +
 	"\x12UpdateGroupRequest\x12\x19\n" +
 	"\bgroup_id\x18\x01 \x01(\tR\agroupId\x12\x17\n" +
 	"\x04name\x18\x02 \x01(\tH\x00R\x04name\x88\x01\x01\x12?\n" +
 	"\x19subscription_auto_refresh\x18\x03 \x01(\bH\x01R\x17subscriptionAutoRefresh\x88\x01\x01\x12E\n" +
-	"\x1csubscription_refresh_minutes\x18\x04 \x01(\x05H\x02R\x1asubscriptionRefreshMinutes\x88\x01\x01B\a\n" +
+	"\x1csubscription_refresh_minutes\x18\x04 \x01(\x05H\x02R\x1asubscriptionRefreshMinutes\x88\x01\x01\x12.\n" +
+	"\x10subscription_url\x18\x05 \x01(\tH\x03R\x0fsubscriptionUrl\x88\x01\x01B\a\n" +
 	"\x05_nameB\x1c\n" +
 	"\x1a_subscription_auto_refreshB\x1f\n" +
-	"\x1d_subscription_refresh_minutes\"+\n" +
+	"\x1d_subscription_refresh_minutesB\x13\n" +
+	"\x11_subscription_url\"+\n" +
 	"\x13UpdateGroupResponse\x12\x14\n" +
 	"\x05error\x18\x01 \x01(\tR\x05error\"Z\n" +
 	"\x12DeleteGroupRequest\x12\x19\n" +
@@ -7824,7 +9319,25 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x15ListVkAccountsRequest\"n\n" +
 	"\x16ListVkAccountsResponse\x12>\n" +
 	"\baccounts\x18\x01 \x03(\v2\".turnable.service.v1.VkAccountInfoR\baccounts\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\";\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"7\n" +
+	"\x16DeleteVkAccountRequest\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\"/\n" +
+	"\x17DeleteVkAccountResponse\x12\x14\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\";\n" +
+	"\x18RefreshVkAccountsRequest\x12\x1f\n" +
+	"\vaccount_ids\x18\x01 \x03(\tR\n" +
+	"accountIds\"\x80\x02\n" +
+	"\x19RefreshVkAccountsResponse\x12>\n" +
+	"\baccounts\x18\x01 \x03(\v2\".turnable.service.v1.VkAccountInfoR\baccounts\x12R\n" +
+	"\x06errors\x18\x02 \x03(\v2:.turnable.service.v1.RefreshVkAccountsResponse.ErrorsEntryR\x06errors\x12\x14\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\x1a9\n" +
+	"\vErrorsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x13\n" +
+	"\x11GetVersionRequest\".\n" +
+	"\x12GetVersionResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\tR\aversion\";\n" +
 	"\x18ReorderVkAccountsRequest\x12\x1f\n" +
 	"\vaccount_ids\x18\x01 \x03(\tR\n" +
 	"accountIds\"q\n" +
@@ -7834,9 +9347,52 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x0eVkAccountEvent\x12F\n" +
 	"\n" +
 	"event_type\x18\x01 \x01(\x0e2'.turnable.service.v1.VkAccountEventTypeR\teventType\x12<\n" +
-	"\aaccount\x18\x02 \x01(\v2\".turnable.service.v1.VkAccountInfoR\aaccount\")\n" +
+	"\aaccount\x18\x02 \x01(\v2\".turnable.service.v1.VkAccountInfoR\aaccount\"\x8a\x01\n" +
+	"\x1bGenerateClientConfigRequest\x12\x1b\n" +
+	"\tuser_uuid\x18\x01 \x01(\tR\buserUuid\x12\x1b\n" +
+	"\troute_ids\x18\x02 \x03(\tR\brouteIds\x12\x1d\n" +
+	"\n" +
+	"server_ids\x18\x03 \x03(\tR\tserverIds\x12\x12\n" +
+	"\x04json\x18\x04 \x01(\bR\x04json\"L\n" +
+	"\x1cGenerateClientConfigResponse\x12\x16\n" +
+	"\x06config\x18\x01 \x01(\tR\x06config\x12\x14\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\x18\n" +
+	"\x16GenerateKeypairRequest\"c\n" +
+	"\x17GenerateKeypairResponse\x12\x17\n" +
+	"\apub_key\x18\x01 \x01(\tR\x06pubKey\x12\x19\n" +
+	"\bpriv_key\x18\x02 \x01(\tR\aprivKey\x12\x14\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\"H\n" +
+	"\x13CalculateMtuRequest\x12\x16\n" +
+	"\x06config\x18\x01 \x01(\tR\x06config\x12\x19\n" +
+	"\bbase_mtu\x18\x02 \x01(\x05R\abaseMtu\":\n" +
+	"\bMtuLayer\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
+	"\boverhead\x18\x02 \x01(\x05R\boverhead\"\xb7\x01\n" +
+	"\tMtuReport\x12\x1b\n" +
+	"\tserver_id\x18\x01 \x01(\tR\bserverId\x12\x1f\n" +
+	"\vplatform_id\x18\x02 \x01(\tR\n" +
+	"platformId\x12\x19\n" +
+	"\blink_mtu\x18\x03 \x01(\x05R\alinkMtu\x125\n" +
+	"\x06layers\x18\x04 \x03(\v2\x1d.turnable.service.v1.MtuLayerR\x06layers\x12\x1a\n" +
+	"\bdatagram\x18\x05 \x01(\x05R\bdatagram\"\xa7\x01\n" +
+	"\x14CalculateMtuResponse\x128\n" +
+	"\areports\x18\x01 \x03(\v2\x1e.turnable.service.v1.MtuReportR\areports\x12\x1a\n" +
+	"\bdatagram\x18\x02 \x01(\x05R\bdatagram\x12#\n" +
+	"\rwireguard_mtu\x18\x03 \x01(\x05R\fwireguardMtu\x12\x14\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\"\x11\n" +
+	"\x0fCacheDnsRequest\"(\n" +
+	"\x10CacheDnsResponse\x12\x14\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\"\x85\x01\n" +
+	"\fProbeRequest\x12\x1a\n" +
+	"\bservices\x18\x01 \x01(\tR\bservices\x12\x1a\n" +
+	"\bparallel\x18\x02 \x01(\x05R\bparallel\x12'\n" +
+	"\x0ftimeout_seconds\x18\x03 \x01(\x05R\x0etimeoutSeconds\x12\x14\n" +
+	"\x05force\x18\x04 \x01(\bR\x05force\"?\n" +
+	"\rProbeResponse\x12\x18\n" +
+	"\aresults\x18\x01 \x01(\tR\aresults\x12\x14\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\")\n" +
 	"\rErrorResponse\x12\x18\n" +
-	"\amessage\x18\x01 \x01(\tR\amessage\"\xce\x18\n" +
+	"\amessage\x18\x01 \x01(\tR\amessage\"\xea\x1d\n" +
 	"\aRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18d \x01(\x04R\trequestId\x12L\n" +
@@ -7877,8 +9433,17 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\vlist_groups\x18( \x01(\v2&.turnable.service.v1.ListGroupsRequestH\x00R\n" +
 	"listGroups\x12L\n" +
 	"\fupdate_group\x18) \x01(\v2'.turnable.service.v1.UpdateGroupRequestH\x00R\vupdateGroup\x12L\n" +
-	"\fdelete_group\x18* \x01(\v2'.turnable.service.v1.DeleteGroupRequestH\x00R\vdeleteGroupB\t\n" +
-	"\apayload\"\x9c\x1c\n" +
+	"\fdelete_group\x18* \x01(\v2'.turnable.service.v1.DeleteGroupRequestH\x00R\vdeleteGroup\x12Y\n" +
+	"\x11delete_vk_account\x18+ \x01(\v2+.turnable.service.v1.DeleteVkAccountRequestH\x00R\x0fdeleteVkAccount\x12_\n" +
+	"\x13refresh_vk_accounts\x18, \x01(\v2-.turnable.service.v1.RefreshVkAccountsRequestH\x00R\x11refreshVkAccounts\x12I\n" +
+	"\vget_version\x18- \x01(\v2&.turnable.service.v1.GetVersionRequestH\x00R\n" +
+	"getVersion\x12h\n" +
+	"\x16generate_client_config\x18. \x01(\v20.turnable.service.v1.GenerateClientConfigRequestH\x00R\x14generateClientConfig\x12X\n" +
+	"\x10generate_keypair\x18/ \x01(\v2+.turnable.service.v1.GenerateKeypairRequestH\x00R\x0fgenerateKeypair\x12O\n" +
+	"\rcalculate_mtu\x180 \x01(\v2(.turnable.service.v1.CalculateMtuRequestH\x00R\fcalculateMtu\x12C\n" +
+	"\tcache_dns\x181 \x01(\v2$.turnable.service.v1.CacheDnsRequestH\x00R\bcacheDns\x129\n" +
+	"\x05probe\x182 \x01(\v2!.turnable.service.v1.ProbeRequestH\x00R\x05probeB\t\n" +
+	"\apayload\"\xc0!\n" +
 	"\bResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18d \x01(\x04R\trequestId\x12M\n" +
@@ -7928,7 +9493,16 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\fupdate_group\x18. \x01(\v2(.turnable.service.v1.UpdateGroupResponseH\x00R\vupdateGroup\x12M\n" +
 	"\fdelete_group\x18/ \x01(\v2(.turnable.service.v1.DeleteGroupResponseH\x00R\vdeleteGroup\x12B\n" +
 	"\vgroup_event\x180 \x01(\v2\x1f.turnable.service.v1.GroupEventH\x00R\n" +
-	"groupEventB\t\n" +
+	"groupEvent\x12Z\n" +
+	"\x11delete_vk_account\x181 \x01(\v2,.turnable.service.v1.DeleteVkAccountResponseH\x00R\x0fdeleteVkAccount\x12`\n" +
+	"\x13refresh_vk_accounts\x182 \x01(\v2..turnable.service.v1.RefreshVkAccountsResponseH\x00R\x11refreshVkAccounts\x12J\n" +
+	"\vget_version\x183 \x01(\v2'.turnable.service.v1.GetVersionResponseH\x00R\n" +
+	"getVersion\x12i\n" +
+	"\x16generate_client_config\x184 \x01(\v21.turnable.service.v1.GenerateClientConfigResponseH\x00R\x14generateClientConfig\x12Y\n" +
+	"\x10generate_keypair\x185 \x01(\v2,.turnable.service.v1.GenerateKeypairResponseH\x00R\x0fgenerateKeypair\x12P\n" +
+	"\rcalculate_mtu\x186 \x01(\v2).turnable.service.v1.CalculateMtuResponseH\x00R\fcalculateMtu\x12D\n" +
+	"\tcache_dns\x187 \x01(\v2%.turnable.service.v1.CacheDnsResponseH\x00R\bcacheDns\x12:\n" +
+	"\x05probe\x188 \x01(\v2\".turnable.service.v1.ProbeResponseH\x00R\x05probeB\t\n" +
 	"\apayload*a\n" +
 	"\fInstanceType\x12\x1d\n" +
 	"\x19INSTANCE_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
@@ -7977,7 +9551,7 @@ func file_pkg_service_proto_service_proto_rawDescGZIP() []byte {
 }
 
 var file_pkg_service_proto_service_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_pkg_service_proto_service_proto_msgTypes = make([]protoimpl.MessageInfo, 103)
+var file_pkg_service_proto_service_proto_msgTypes = make([]protoimpl.MessageInfo, 124)
 var file_pkg_service_proto_service_proto_goTypes = []any{
 	(InstanceType)(0),                      // 0: turnable.service.v1.InstanceType
 	(InstanceEventType)(0),                 // 1: turnable.service.v1.InstanceEventType
@@ -8060,34 +9634,55 @@ var file_pkg_service_proto_service_proto_goTypes = []any{
 	(*SetFlagResponse)(nil),                // 78: turnable.service.v1.SetFlagResponse
 	(*AddVkAccountRequest)(nil),            // 79: turnable.service.v1.AddVkAccountRequest
 	(*AddVkAccountResponse)(nil),           // 80: turnable.service.v1.AddVkAccountResponse
-	(*SubscriptionOption)(nil),             // 81: turnable.service.v1.SubscriptionOption
-	(*SubscriptionInfo)(nil),               // 82: turnable.service.v1.SubscriptionInfo
-	(*FetchSubscriptionRequest)(nil),       // 83: turnable.service.v1.FetchSubscriptionRequest
-	(*FetchSubscriptionResponse)(nil),      // 84: turnable.service.v1.FetchSubscriptionResponse
-	(*GroupInfo)(nil),                      // 85: turnable.service.v1.GroupInfo
-	(*CreateGroupRequest)(nil),             // 86: turnable.service.v1.CreateGroupRequest
-	(*CreateGroupResponse)(nil),            // 87: turnable.service.v1.CreateGroupResponse
-	(*ListGroupsRequest)(nil),              // 88: turnable.service.v1.ListGroupsRequest
-	(*ListGroupsResponse)(nil),             // 89: turnable.service.v1.ListGroupsResponse
-	(*UpdateGroupRequest)(nil),             // 90: turnable.service.v1.UpdateGroupRequest
-	(*UpdateGroupResponse)(nil),            // 91: turnable.service.v1.UpdateGroupResponse
-	(*DeleteGroupRequest)(nil),             // 92: turnable.service.v1.DeleteGroupRequest
-	(*DeleteGroupResponse)(nil),            // 93: turnable.service.v1.DeleteGroupResponse
-	(*RefreshGroupRequest)(nil),            // 94: turnable.service.v1.RefreshGroupRequest
-	(*RefreshGroupResponse)(nil),           // 95: turnable.service.v1.RefreshGroupResponse
-	(*GroupEvent)(nil),                     // 96: turnable.service.v1.GroupEvent
-	(*VkAccountInfo)(nil),                  // 97: turnable.service.v1.VkAccountInfo
-	(*ListVkAccountsRequest)(nil),          // 98: turnable.service.v1.ListVkAccountsRequest
-	(*ListVkAccountsResponse)(nil),         // 99: turnable.service.v1.ListVkAccountsResponse
-	(*ReorderVkAccountsRequest)(nil),       // 100: turnable.service.v1.ReorderVkAccountsRequest
-	(*ReorderVkAccountsResponse)(nil),      // 101: turnable.service.v1.ReorderVkAccountsResponse
-	(*VkAccountEvent)(nil),                 // 102: turnable.service.v1.VkAccountEvent
-	(*ErrorResponse)(nil),                  // 103: turnable.service.v1.ErrorResponse
-	(*Request)(nil),                        // 104: turnable.service.v1.Request
-	(*Response)(nil),                       // 105: turnable.service.v1.Response
-	nil,                                    // 106: turnable.service.v1.AccessInfo.OverridesEntry
-	nil,                                    // 107: turnable.service.v1.GetStatsResponse.CollectedEntry
-	nil,                                    // 108: turnable.service.v1.SubscriptionInfo.HeadersEntry
+	(*PlatformPreview)(nil),                // 81: turnable.service.v1.PlatformPreview
+	(*SubscriptionOption)(nil),             // 82: turnable.service.v1.SubscriptionOption
+	(*SubscriptionInfo)(nil),               // 83: turnable.service.v1.SubscriptionInfo
+	(*FetchSubscriptionRequest)(nil),       // 84: turnable.service.v1.FetchSubscriptionRequest
+	(*FetchSubscriptionResponse)(nil),      // 85: turnable.service.v1.FetchSubscriptionResponse
+	(*GroupInfo)(nil),                      // 86: turnable.service.v1.GroupInfo
+	(*CreateGroupRequest)(nil),             // 87: turnable.service.v1.CreateGroupRequest
+	(*CreateGroupResponse)(nil),            // 88: turnable.service.v1.CreateGroupResponse
+	(*ListGroupsRequest)(nil),              // 89: turnable.service.v1.ListGroupsRequest
+	(*ListGroupsResponse)(nil),             // 90: turnable.service.v1.ListGroupsResponse
+	(*UpdateGroupRequest)(nil),             // 91: turnable.service.v1.UpdateGroupRequest
+	(*UpdateGroupResponse)(nil),            // 92: turnable.service.v1.UpdateGroupResponse
+	(*DeleteGroupRequest)(nil),             // 93: turnable.service.v1.DeleteGroupRequest
+	(*DeleteGroupResponse)(nil),            // 94: turnable.service.v1.DeleteGroupResponse
+	(*RefreshGroupRequest)(nil),            // 95: turnable.service.v1.RefreshGroupRequest
+	(*RefreshGroupResponse)(nil),           // 96: turnable.service.v1.RefreshGroupResponse
+	(*GroupEvent)(nil),                     // 97: turnable.service.v1.GroupEvent
+	(*VkAccountInfo)(nil),                  // 98: turnable.service.v1.VkAccountInfo
+	(*ListVkAccountsRequest)(nil),          // 99: turnable.service.v1.ListVkAccountsRequest
+	(*ListVkAccountsResponse)(nil),         // 100: turnable.service.v1.ListVkAccountsResponse
+	(*DeleteVkAccountRequest)(nil),         // 101: turnable.service.v1.DeleteVkAccountRequest
+	(*DeleteVkAccountResponse)(nil),        // 102: turnable.service.v1.DeleteVkAccountResponse
+	(*RefreshVkAccountsRequest)(nil),       // 103: turnable.service.v1.RefreshVkAccountsRequest
+	(*RefreshVkAccountsResponse)(nil),      // 104: turnable.service.v1.RefreshVkAccountsResponse
+	(*GetVersionRequest)(nil),              // 105: turnable.service.v1.GetVersionRequest
+	(*GetVersionResponse)(nil),             // 106: turnable.service.v1.GetVersionResponse
+	(*ReorderVkAccountsRequest)(nil),       // 107: turnable.service.v1.ReorderVkAccountsRequest
+	(*ReorderVkAccountsResponse)(nil),      // 108: turnable.service.v1.ReorderVkAccountsResponse
+	(*VkAccountEvent)(nil),                 // 109: turnable.service.v1.VkAccountEvent
+	(*GenerateClientConfigRequest)(nil),    // 110: turnable.service.v1.GenerateClientConfigRequest
+	(*GenerateClientConfigResponse)(nil),   // 111: turnable.service.v1.GenerateClientConfigResponse
+	(*GenerateKeypairRequest)(nil),         // 112: turnable.service.v1.GenerateKeypairRequest
+	(*GenerateKeypairResponse)(nil),        // 113: turnable.service.v1.GenerateKeypairResponse
+	(*CalculateMtuRequest)(nil),            // 114: turnable.service.v1.CalculateMtuRequest
+	(*MtuLayer)(nil),                       // 115: turnable.service.v1.MtuLayer
+	(*MtuReport)(nil),                      // 116: turnable.service.v1.MtuReport
+	(*CalculateMtuResponse)(nil),           // 117: turnable.service.v1.CalculateMtuResponse
+	(*CacheDnsRequest)(nil),                // 118: turnable.service.v1.CacheDnsRequest
+	(*CacheDnsResponse)(nil),               // 119: turnable.service.v1.CacheDnsResponse
+	(*ProbeRequest)(nil),                   // 120: turnable.service.v1.ProbeRequest
+	(*ProbeResponse)(nil),                  // 121: turnable.service.v1.ProbeResponse
+	(*ErrorResponse)(nil),                  // 122: turnable.service.v1.ErrorResponse
+	(*Request)(nil),                        // 123: turnable.service.v1.Request
+	(*Response)(nil),                       // 124: turnable.service.v1.Response
+	nil,                                    // 125: turnable.service.v1.StopInstanceResponse.UsageEntry
+	nil,                                    // 126: turnable.service.v1.AccessInfo.OverridesEntry
+	nil,                                    // 127: turnable.service.v1.GetStatsResponse.CollectedEntry
+	nil,                                    // 128: turnable.service.v1.SubscriptionInfo.HeadersEntry
+	nil,                                    // 129: turnable.service.v1.RefreshVkAccountsResponse.ErrorsEntry
 }
 var file_pkg_service_proto_service_proto_depIdxs = []int32{
 	0,   // 0: turnable.service.v1.InstanceInfo.type:type_name -> turnable.service.v1.InstanceType
@@ -8095,126 +9690,149 @@ var file_pkg_service_proto_service_proto_depIdxs = []int32{
 	0,   // 2: turnable.service.v1.InstanceEvent.instance_type:type_name -> turnable.service.v1.InstanceType
 	1,   // 3: turnable.service.v1.InstanceEvent.event_type:type_name -> turnable.service.v1.InstanceEventType
 	8,   // 4: turnable.service.v1.LogRecord.attrs:type_name -> turnable.service.v1.LogAttr
-	6,   // 5: turnable.service.v1.ListInstancesResponse.instances:type_name -> turnable.service.v1.InstanceInfo
-	31,  // 6: turnable.service.v1.GetProviderResponse.provider:type_name -> turnable.service.v1.ProviderInfo
-	31,  // 7: turnable.service.v1.ListProvidersResponse.providers:type_name -> turnable.service.v1.ProviderInfo
-	45,  // 8: turnable.service.v1.RouteInfo.name_multiple:type_name -> turnable.service.v1.NameMultipleInfo
-	106, // 9: turnable.service.v1.AccessInfo.overrides:type_name -> turnable.service.v1.AccessInfo.OverridesEntry
-	46,  // 10: turnable.service.v1.ServerAccessInfo.access:type_name -> turnable.service.v1.AccessInfo
-	46,  // 11: turnable.service.v1.UserInfo.routes:type_name -> turnable.service.v1.AccessInfo
-	47,  // 12: turnable.service.v1.UserInfo.servers:type_name -> turnable.service.v1.ServerAccessInfo
-	44,  // 13: turnable.service.v1.AddProviderRouteRequest.route:type_name -> turnable.service.v1.RouteInfo
-	44,  // 14: turnable.service.v1.ListProviderRoutesResponse.routes:type_name -> turnable.service.v1.RouteInfo
-	48,  // 15: turnable.service.v1.AddProviderUserRequest.user:type_name -> turnable.service.v1.UserInfo
-	48,  // 16: turnable.service.v1.ListProviderUsersResponse.users:type_name -> turnable.service.v1.UserInfo
-	6,   // 17: turnable.service.v1.GetInstanceResponse.info:type_name -> turnable.service.v1.InstanceInfo
-	63,  // 18: turnable.service.v1.UserStats.usage:type_name -> turnable.service.v1.Usage
-	63,  // 19: turnable.service.v1.SessionStats.usage:type_name -> turnable.service.v1.Usage
-	63,  // 20: turnable.service.v1.ServerTotals.usage:type_name -> turnable.service.v1.Usage
-	66,  // 21: turnable.service.v1.GetStatsResponse.totals:type_name -> turnable.service.v1.ServerTotals
-	64,  // 22: turnable.service.v1.GetStatsResponse.users:type_name -> turnable.service.v1.UserStats
-	107, // 23: turnable.service.v1.GetStatsResponse.collected:type_name -> turnable.service.v1.GetStatsResponse.CollectedEntry
-	65,  // 24: turnable.service.v1.ListSessionsResponse.sessions:type_name -> turnable.service.v1.SessionStats
-	3,   // 25: turnable.service.v1.SessionEvent.event_type:type_name -> turnable.service.v1.SessionEventType
-	63,  // 26: turnable.service.v1.SessionEvent.usage:type_name -> turnable.service.v1.Usage
-	74,  // 27: turnable.service.v1.ListFlagsResponse.flags:type_name -> turnable.service.v1.FlagInfo
-	108, // 28: turnable.service.v1.SubscriptionInfo.headers:type_name -> turnable.service.v1.SubscriptionInfo.HeadersEntry
-	81,  // 29: turnable.service.v1.SubscriptionInfo.options:type_name -> turnable.service.v1.SubscriptionOption
-	82,  // 30: turnable.service.v1.FetchSubscriptionResponse.subscription:type_name -> turnable.service.v1.SubscriptionInfo
-	82,  // 31: turnable.service.v1.GroupInfo.subscription:type_name -> turnable.service.v1.SubscriptionInfo
-	85,  // 32: turnable.service.v1.CreateGroupResponse.group:type_name -> turnable.service.v1.GroupInfo
-	85,  // 33: turnable.service.v1.ListGroupsResponse.groups:type_name -> turnable.service.v1.GroupInfo
-	85,  // 34: turnable.service.v1.RefreshGroupResponse.group:type_name -> turnable.service.v1.GroupInfo
-	4,   // 35: turnable.service.v1.GroupEvent.event_type:type_name -> turnable.service.v1.GroupEventType
-	85,  // 36: turnable.service.v1.GroupEvent.group:type_name -> turnable.service.v1.GroupInfo
-	97,  // 37: turnable.service.v1.ListVkAccountsResponse.accounts:type_name -> turnable.service.v1.VkAccountInfo
-	97,  // 38: turnable.service.v1.ReorderVkAccountsResponse.accounts:type_name -> turnable.service.v1.VkAccountInfo
-	5,   // 39: turnable.service.v1.VkAccountEvent.event_type:type_name -> turnable.service.v1.VkAccountEventType
-	97,  // 40: turnable.service.v1.VkAccountEvent.account:type_name -> turnable.service.v1.VkAccountInfo
-	13,  // 41: turnable.service.v1.Request.start_server:type_name -> turnable.service.v1.StartServerRequest
-	15,  // 42: turnable.service.v1.Request.start_client:type_name -> turnable.service.v1.StartClientRequest
-	17,  // 43: turnable.service.v1.Request.stop_instance:type_name -> turnable.service.v1.StopInstanceRequest
-	23,  // 44: turnable.service.v1.Request.list_instances:type_name -> turnable.service.v1.ListInstancesRequest
-	25,  // 45: turnable.service.v1.Request.validate_server_config:type_name -> turnable.service.v1.ValidateServerConfigRequest
-	27,  // 46: turnable.service.v1.Request.validate_client_config:type_name -> turnable.service.v1.ValidateClientConfigRequest
-	29,  // 47: turnable.service.v1.Request.convert_client_config:type_name -> turnable.service.v1.ConvertClientConfigRequest
-	61,  // 48: turnable.service.v1.Request.get_instance:type_name -> turnable.service.v1.GetInstanceRequest
-	32,  // 49: turnable.service.v1.Request.add_provider:type_name -> turnable.service.v1.AddProviderRequest
-	36,  // 50: turnable.service.v1.Request.get_provider:type_name -> turnable.service.v1.GetProviderRequest
-	38,  // 51: turnable.service.v1.Request.list_providers:type_name -> turnable.service.v1.ListProvidersRequest
-	40,  // 52: turnable.service.v1.Request.delete_provider:type_name -> turnable.service.v1.DeleteProviderRequest
-	42,  // 53: turnable.service.v1.Request.validate_provider_config:type_name -> turnable.service.v1.ValidateProviderConfigRequest
-	49,  // 54: turnable.service.v1.Request.add_provider_route:type_name -> turnable.service.v1.AddProviderRouteRequest
-	51,  // 55: turnable.service.v1.Request.delete_provider_route:type_name -> turnable.service.v1.DeleteProviderRouteRequest
-	53,  // 56: turnable.service.v1.Request.list_provider_routes:type_name -> turnable.service.v1.ListProviderRoutesRequest
-	55,  // 57: turnable.service.v1.Request.add_provider_user:type_name -> turnable.service.v1.AddProviderUserRequest
-	57,  // 58: turnable.service.v1.Request.delete_provider_user:type_name -> turnable.service.v1.DeleteProviderUserRequest
-	59,  // 59: turnable.service.v1.Request.list_provider_users:type_name -> turnable.service.v1.ListProviderUsersRequest
-	67,  // 60: turnable.service.v1.Request.get_stats:type_name -> turnable.service.v1.GetStatsRequest
-	69,  // 61: turnable.service.v1.Request.list_sessions:type_name -> turnable.service.v1.ListSessionsRequest
-	71,  // 62: turnable.service.v1.Request.kick:type_name -> turnable.service.v1.KickRequest
-	19,  // 63: turnable.service.v1.Request.restart_instance:type_name -> turnable.service.v1.RestartInstanceRequest
-	21,  // 64: turnable.service.v1.Request.update_instance:type_name -> turnable.service.v1.UpdateInstanceRequest
-	34,  // 65: turnable.service.v1.Request.update_provider:type_name -> turnable.service.v1.UpdateProviderRequest
-	75,  // 66: turnable.service.v1.Request.list_flags:type_name -> turnable.service.v1.ListFlagsRequest
-	77,  // 67: turnable.service.v1.Request.set_flag:type_name -> turnable.service.v1.SetFlagRequest
-	79,  // 68: turnable.service.v1.Request.add_vk_account:type_name -> turnable.service.v1.AddVkAccountRequest
-	83,  // 69: turnable.service.v1.Request.fetch_subscription:type_name -> turnable.service.v1.FetchSubscriptionRequest
-	94,  // 70: turnable.service.v1.Request.refresh_group:type_name -> turnable.service.v1.RefreshGroupRequest
-	98,  // 71: turnable.service.v1.Request.list_vk_accounts:type_name -> turnable.service.v1.ListVkAccountsRequest
-	100, // 72: turnable.service.v1.Request.reorder_vk_accounts:type_name -> turnable.service.v1.ReorderVkAccountsRequest
-	86,  // 73: turnable.service.v1.Request.create_group:type_name -> turnable.service.v1.CreateGroupRequest
-	88,  // 74: turnable.service.v1.Request.list_groups:type_name -> turnable.service.v1.ListGroupsRequest
-	90,  // 75: turnable.service.v1.Request.update_group:type_name -> turnable.service.v1.UpdateGroupRequest
-	92,  // 76: turnable.service.v1.Request.delete_group:type_name -> turnable.service.v1.DeleteGroupRequest
-	14,  // 77: turnable.service.v1.Response.start_server:type_name -> turnable.service.v1.StartServerResponse
-	16,  // 78: turnable.service.v1.Response.start_client:type_name -> turnable.service.v1.StartClientResponse
-	18,  // 79: turnable.service.v1.Response.stop_instance:type_name -> turnable.service.v1.StopInstanceResponse
-	24,  // 80: turnable.service.v1.Response.list_instances:type_name -> turnable.service.v1.ListInstancesResponse
-	9,   // 81: turnable.service.v1.Response.log_record:type_name -> turnable.service.v1.LogRecord
-	103, // 82: turnable.service.v1.Response.error:type_name -> turnable.service.v1.ErrorResponse
-	26,  // 83: turnable.service.v1.Response.validate_server_config:type_name -> turnable.service.v1.ValidateServerConfigResponse
-	28,  // 84: turnable.service.v1.Response.validate_client_config:type_name -> turnable.service.v1.ValidateClientConfigResponse
-	30,  // 85: turnable.service.v1.Response.convert_client_config:type_name -> turnable.service.v1.ConvertClientConfigResponse
-	62,  // 86: turnable.service.v1.Response.get_instance:type_name -> turnable.service.v1.GetInstanceResponse
-	7,   // 87: turnable.service.v1.Response.instance_event:type_name -> turnable.service.v1.InstanceEvent
-	33,  // 88: turnable.service.v1.Response.add_provider:type_name -> turnable.service.v1.AddProviderResponse
-	37,  // 89: turnable.service.v1.Response.get_provider:type_name -> turnable.service.v1.GetProviderResponse
-	39,  // 90: turnable.service.v1.Response.list_providers:type_name -> turnable.service.v1.ListProvidersResponse
-	41,  // 91: turnable.service.v1.Response.delete_provider:type_name -> turnable.service.v1.DeleteProviderResponse
-	43,  // 92: turnable.service.v1.Response.validate_provider_config:type_name -> turnable.service.v1.ValidateProviderConfigResponse
-	50,  // 93: turnable.service.v1.Response.add_provider_route:type_name -> turnable.service.v1.AddProviderRouteResponse
-	52,  // 94: turnable.service.v1.Response.delete_provider_route:type_name -> turnable.service.v1.DeleteProviderRouteResponse
-	54,  // 95: turnable.service.v1.Response.list_provider_routes:type_name -> turnable.service.v1.ListProviderRoutesResponse
-	56,  // 96: turnable.service.v1.Response.add_provider_user:type_name -> turnable.service.v1.AddProviderUserResponse
-	58,  // 97: turnable.service.v1.Response.delete_provider_user:type_name -> turnable.service.v1.DeleteProviderUserResponse
-	60,  // 98: turnable.service.v1.Response.list_provider_users:type_name -> turnable.service.v1.ListProviderUsersResponse
-	68,  // 99: turnable.service.v1.Response.get_stats:type_name -> turnable.service.v1.GetStatsResponse
-	70,  // 100: turnable.service.v1.Response.list_sessions:type_name -> turnable.service.v1.ListSessionsResponse
-	72,  // 101: turnable.service.v1.Response.kick:type_name -> turnable.service.v1.KickResponse
-	73,  // 102: turnable.service.v1.Response.session_event:type_name -> turnable.service.v1.SessionEvent
-	20,  // 103: turnable.service.v1.Response.restart_instance:type_name -> turnable.service.v1.RestartInstanceResponse
-	22,  // 104: turnable.service.v1.Response.update_instance:type_name -> turnable.service.v1.UpdateInstanceResponse
-	35,  // 105: turnable.service.v1.Response.update_provider:type_name -> turnable.service.v1.UpdateProviderResponse
-	76,  // 106: turnable.service.v1.Response.list_flags:type_name -> turnable.service.v1.ListFlagsResponse
-	78,  // 107: turnable.service.v1.Response.set_flag:type_name -> turnable.service.v1.SetFlagResponse
-	80,  // 108: turnable.service.v1.Response.add_vk_account:type_name -> turnable.service.v1.AddVkAccountResponse
-	84,  // 109: turnable.service.v1.Response.fetch_subscription:type_name -> turnable.service.v1.FetchSubscriptionResponse
-	95,  // 110: turnable.service.v1.Response.refresh_group:type_name -> turnable.service.v1.RefreshGroupResponse
-	99,  // 111: turnable.service.v1.Response.list_vk_accounts:type_name -> turnable.service.v1.ListVkAccountsResponse
-	101, // 112: turnable.service.v1.Response.reorder_vk_accounts:type_name -> turnable.service.v1.ReorderVkAccountsResponse
-	102, // 113: turnable.service.v1.Response.vk_account_event:type_name -> turnable.service.v1.VkAccountEvent
-	87,  // 114: turnable.service.v1.Response.create_group:type_name -> turnable.service.v1.CreateGroupResponse
-	89,  // 115: turnable.service.v1.Response.list_groups:type_name -> turnable.service.v1.ListGroupsResponse
-	91,  // 116: turnable.service.v1.Response.update_group:type_name -> turnable.service.v1.UpdateGroupResponse
-	93,  // 117: turnable.service.v1.Response.delete_group:type_name -> turnable.service.v1.DeleteGroupResponse
-	96,  // 118: turnable.service.v1.Response.group_event:type_name -> turnable.service.v1.GroupEvent
-	63,  // 119: turnable.service.v1.GetStatsResponse.CollectedEntry.value:type_name -> turnable.service.v1.Usage
-	120, // [120:120] is the sub-list for method output_type
-	120, // [120:120] is the sub-list for method input_type
-	120, // [120:120] is the sub-list for extension type_name
-	120, // [120:120] is the sub-list for extension extendee
-	0,   // [0:120] is the sub-list for field type_name
+	125, // 5: turnable.service.v1.StopInstanceResponse.usage:type_name -> turnable.service.v1.StopInstanceResponse.UsageEntry
+	6,   // 6: turnable.service.v1.ListInstancesResponse.instances:type_name -> turnable.service.v1.InstanceInfo
+	31,  // 7: turnable.service.v1.GetProviderResponse.provider:type_name -> turnable.service.v1.ProviderInfo
+	31,  // 8: turnable.service.v1.ListProvidersResponse.providers:type_name -> turnable.service.v1.ProviderInfo
+	45,  // 9: turnable.service.v1.RouteInfo.name_multiple:type_name -> turnable.service.v1.NameMultipleInfo
+	126, // 10: turnable.service.v1.AccessInfo.overrides:type_name -> turnable.service.v1.AccessInfo.OverridesEntry
+	46,  // 11: turnable.service.v1.ServerAccessInfo.access:type_name -> turnable.service.v1.AccessInfo
+	46,  // 12: turnable.service.v1.UserInfo.routes:type_name -> turnable.service.v1.AccessInfo
+	47,  // 13: turnable.service.v1.UserInfo.servers:type_name -> turnable.service.v1.ServerAccessInfo
+	44,  // 14: turnable.service.v1.AddProviderRouteRequest.route:type_name -> turnable.service.v1.RouteInfo
+	44,  // 15: turnable.service.v1.ListProviderRoutesResponse.routes:type_name -> turnable.service.v1.RouteInfo
+	48,  // 16: turnable.service.v1.AddProviderUserRequest.user:type_name -> turnable.service.v1.UserInfo
+	48,  // 17: turnable.service.v1.ListProviderUsersResponse.users:type_name -> turnable.service.v1.UserInfo
+	6,   // 18: turnable.service.v1.GetInstanceResponse.info:type_name -> turnable.service.v1.InstanceInfo
+	63,  // 19: turnable.service.v1.UserStats.usage:type_name -> turnable.service.v1.Usage
+	63,  // 20: turnable.service.v1.SessionStats.usage:type_name -> turnable.service.v1.Usage
+	63,  // 21: turnable.service.v1.ServerTotals.usage:type_name -> turnable.service.v1.Usage
+	66,  // 22: turnable.service.v1.GetStatsResponse.totals:type_name -> turnable.service.v1.ServerTotals
+	64,  // 23: turnable.service.v1.GetStatsResponse.users:type_name -> turnable.service.v1.UserStats
+	127, // 24: turnable.service.v1.GetStatsResponse.collected:type_name -> turnable.service.v1.GetStatsResponse.CollectedEntry
+	65,  // 25: turnable.service.v1.ListSessionsResponse.sessions:type_name -> turnable.service.v1.SessionStats
+	3,   // 26: turnable.service.v1.SessionEvent.event_type:type_name -> turnable.service.v1.SessionEventType
+	63,  // 27: turnable.service.v1.SessionEvent.usage:type_name -> turnable.service.v1.Usage
+	74,  // 28: turnable.service.v1.ListFlagsResponse.flags:type_name -> turnable.service.v1.FlagInfo
+	81,  // 29: turnable.service.v1.SubscriptionOption.platforms:type_name -> turnable.service.v1.PlatformPreview
+	128, // 30: turnable.service.v1.SubscriptionInfo.headers:type_name -> turnable.service.v1.SubscriptionInfo.HeadersEntry
+	82,  // 31: turnable.service.v1.SubscriptionInfo.options:type_name -> turnable.service.v1.SubscriptionOption
+	83,  // 32: turnable.service.v1.FetchSubscriptionResponse.subscription:type_name -> turnable.service.v1.SubscriptionInfo
+	83,  // 33: turnable.service.v1.GroupInfo.subscription:type_name -> turnable.service.v1.SubscriptionInfo
+	86,  // 34: turnable.service.v1.CreateGroupResponse.group:type_name -> turnable.service.v1.GroupInfo
+	86,  // 35: turnable.service.v1.ListGroupsResponse.groups:type_name -> turnable.service.v1.GroupInfo
+	86,  // 36: turnable.service.v1.RefreshGroupResponse.group:type_name -> turnable.service.v1.GroupInfo
+	4,   // 37: turnable.service.v1.GroupEvent.event_type:type_name -> turnable.service.v1.GroupEventType
+	86,  // 38: turnable.service.v1.GroupEvent.group:type_name -> turnable.service.v1.GroupInfo
+	98,  // 39: turnable.service.v1.ListVkAccountsResponse.accounts:type_name -> turnable.service.v1.VkAccountInfo
+	98,  // 40: turnable.service.v1.RefreshVkAccountsResponse.accounts:type_name -> turnable.service.v1.VkAccountInfo
+	129, // 41: turnable.service.v1.RefreshVkAccountsResponse.errors:type_name -> turnable.service.v1.RefreshVkAccountsResponse.ErrorsEntry
+	98,  // 42: turnable.service.v1.ReorderVkAccountsResponse.accounts:type_name -> turnable.service.v1.VkAccountInfo
+	5,   // 43: turnable.service.v1.VkAccountEvent.event_type:type_name -> turnable.service.v1.VkAccountEventType
+	98,  // 44: turnable.service.v1.VkAccountEvent.account:type_name -> turnable.service.v1.VkAccountInfo
+	115, // 45: turnable.service.v1.MtuReport.layers:type_name -> turnable.service.v1.MtuLayer
+	116, // 46: turnable.service.v1.CalculateMtuResponse.reports:type_name -> turnable.service.v1.MtuReport
+	13,  // 47: turnable.service.v1.Request.start_server:type_name -> turnable.service.v1.StartServerRequest
+	15,  // 48: turnable.service.v1.Request.start_client:type_name -> turnable.service.v1.StartClientRequest
+	17,  // 49: turnable.service.v1.Request.stop_instance:type_name -> turnable.service.v1.StopInstanceRequest
+	23,  // 50: turnable.service.v1.Request.list_instances:type_name -> turnable.service.v1.ListInstancesRequest
+	25,  // 51: turnable.service.v1.Request.validate_server_config:type_name -> turnable.service.v1.ValidateServerConfigRequest
+	27,  // 52: turnable.service.v1.Request.validate_client_config:type_name -> turnable.service.v1.ValidateClientConfigRequest
+	29,  // 53: turnable.service.v1.Request.convert_client_config:type_name -> turnable.service.v1.ConvertClientConfigRequest
+	61,  // 54: turnable.service.v1.Request.get_instance:type_name -> turnable.service.v1.GetInstanceRequest
+	32,  // 55: turnable.service.v1.Request.add_provider:type_name -> turnable.service.v1.AddProviderRequest
+	36,  // 56: turnable.service.v1.Request.get_provider:type_name -> turnable.service.v1.GetProviderRequest
+	38,  // 57: turnable.service.v1.Request.list_providers:type_name -> turnable.service.v1.ListProvidersRequest
+	40,  // 58: turnable.service.v1.Request.delete_provider:type_name -> turnable.service.v1.DeleteProviderRequest
+	42,  // 59: turnable.service.v1.Request.validate_provider_config:type_name -> turnable.service.v1.ValidateProviderConfigRequest
+	49,  // 60: turnable.service.v1.Request.add_provider_route:type_name -> turnable.service.v1.AddProviderRouteRequest
+	51,  // 61: turnable.service.v1.Request.delete_provider_route:type_name -> turnable.service.v1.DeleteProviderRouteRequest
+	53,  // 62: turnable.service.v1.Request.list_provider_routes:type_name -> turnable.service.v1.ListProviderRoutesRequest
+	55,  // 63: turnable.service.v1.Request.add_provider_user:type_name -> turnable.service.v1.AddProviderUserRequest
+	57,  // 64: turnable.service.v1.Request.delete_provider_user:type_name -> turnable.service.v1.DeleteProviderUserRequest
+	59,  // 65: turnable.service.v1.Request.list_provider_users:type_name -> turnable.service.v1.ListProviderUsersRequest
+	67,  // 66: turnable.service.v1.Request.get_stats:type_name -> turnable.service.v1.GetStatsRequest
+	69,  // 67: turnable.service.v1.Request.list_sessions:type_name -> turnable.service.v1.ListSessionsRequest
+	71,  // 68: turnable.service.v1.Request.kick:type_name -> turnable.service.v1.KickRequest
+	19,  // 69: turnable.service.v1.Request.restart_instance:type_name -> turnable.service.v1.RestartInstanceRequest
+	21,  // 70: turnable.service.v1.Request.update_instance:type_name -> turnable.service.v1.UpdateInstanceRequest
+	34,  // 71: turnable.service.v1.Request.update_provider:type_name -> turnable.service.v1.UpdateProviderRequest
+	75,  // 72: turnable.service.v1.Request.list_flags:type_name -> turnable.service.v1.ListFlagsRequest
+	77,  // 73: turnable.service.v1.Request.set_flag:type_name -> turnable.service.v1.SetFlagRequest
+	79,  // 74: turnable.service.v1.Request.add_vk_account:type_name -> turnable.service.v1.AddVkAccountRequest
+	84,  // 75: turnable.service.v1.Request.fetch_subscription:type_name -> turnable.service.v1.FetchSubscriptionRequest
+	95,  // 76: turnable.service.v1.Request.refresh_group:type_name -> turnable.service.v1.RefreshGroupRequest
+	99,  // 77: turnable.service.v1.Request.list_vk_accounts:type_name -> turnable.service.v1.ListVkAccountsRequest
+	107, // 78: turnable.service.v1.Request.reorder_vk_accounts:type_name -> turnable.service.v1.ReorderVkAccountsRequest
+	87,  // 79: turnable.service.v1.Request.create_group:type_name -> turnable.service.v1.CreateGroupRequest
+	89,  // 80: turnable.service.v1.Request.list_groups:type_name -> turnable.service.v1.ListGroupsRequest
+	91,  // 81: turnable.service.v1.Request.update_group:type_name -> turnable.service.v1.UpdateGroupRequest
+	93,  // 82: turnable.service.v1.Request.delete_group:type_name -> turnable.service.v1.DeleteGroupRequest
+	101, // 83: turnable.service.v1.Request.delete_vk_account:type_name -> turnable.service.v1.DeleteVkAccountRequest
+	103, // 84: turnable.service.v1.Request.refresh_vk_accounts:type_name -> turnable.service.v1.RefreshVkAccountsRequest
+	105, // 85: turnable.service.v1.Request.get_version:type_name -> turnable.service.v1.GetVersionRequest
+	110, // 86: turnable.service.v1.Request.generate_client_config:type_name -> turnable.service.v1.GenerateClientConfigRequest
+	112, // 87: turnable.service.v1.Request.generate_keypair:type_name -> turnable.service.v1.GenerateKeypairRequest
+	114, // 88: turnable.service.v1.Request.calculate_mtu:type_name -> turnable.service.v1.CalculateMtuRequest
+	118, // 89: turnable.service.v1.Request.cache_dns:type_name -> turnable.service.v1.CacheDnsRequest
+	120, // 90: turnable.service.v1.Request.probe:type_name -> turnable.service.v1.ProbeRequest
+	14,  // 91: turnable.service.v1.Response.start_server:type_name -> turnable.service.v1.StartServerResponse
+	16,  // 92: turnable.service.v1.Response.start_client:type_name -> turnable.service.v1.StartClientResponse
+	18,  // 93: turnable.service.v1.Response.stop_instance:type_name -> turnable.service.v1.StopInstanceResponse
+	24,  // 94: turnable.service.v1.Response.list_instances:type_name -> turnable.service.v1.ListInstancesResponse
+	9,   // 95: turnable.service.v1.Response.log_record:type_name -> turnable.service.v1.LogRecord
+	122, // 96: turnable.service.v1.Response.error:type_name -> turnable.service.v1.ErrorResponse
+	26,  // 97: turnable.service.v1.Response.validate_server_config:type_name -> turnable.service.v1.ValidateServerConfigResponse
+	28,  // 98: turnable.service.v1.Response.validate_client_config:type_name -> turnable.service.v1.ValidateClientConfigResponse
+	30,  // 99: turnable.service.v1.Response.convert_client_config:type_name -> turnable.service.v1.ConvertClientConfigResponse
+	62,  // 100: turnable.service.v1.Response.get_instance:type_name -> turnable.service.v1.GetInstanceResponse
+	7,   // 101: turnable.service.v1.Response.instance_event:type_name -> turnable.service.v1.InstanceEvent
+	33,  // 102: turnable.service.v1.Response.add_provider:type_name -> turnable.service.v1.AddProviderResponse
+	37,  // 103: turnable.service.v1.Response.get_provider:type_name -> turnable.service.v1.GetProviderResponse
+	39,  // 104: turnable.service.v1.Response.list_providers:type_name -> turnable.service.v1.ListProvidersResponse
+	41,  // 105: turnable.service.v1.Response.delete_provider:type_name -> turnable.service.v1.DeleteProviderResponse
+	43,  // 106: turnable.service.v1.Response.validate_provider_config:type_name -> turnable.service.v1.ValidateProviderConfigResponse
+	50,  // 107: turnable.service.v1.Response.add_provider_route:type_name -> turnable.service.v1.AddProviderRouteResponse
+	52,  // 108: turnable.service.v1.Response.delete_provider_route:type_name -> turnable.service.v1.DeleteProviderRouteResponse
+	54,  // 109: turnable.service.v1.Response.list_provider_routes:type_name -> turnable.service.v1.ListProviderRoutesResponse
+	56,  // 110: turnable.service.v1.Response.add_provider_user:type_name -> turnable.service.v1.AddProviderUserResponse
+	58,  // 111: turnable.service.v1.Response.delete_provider_user:type_name -> turnable.service.v1.DeleteProviderUserResponse
+	60,  // 112: turnable.service.v1.Response.list_provider_users:type_name -> turnable.service.v1.ListProviderUsersResponse
+	68,  // 113: turnable.service.v1.Response.get_stats:type_name -> turnable.service.v1.GetStatsResponse
+	70,  // 114: turnable.service.v1.Response.list_sessions:type_name -> turnable.service.v1.ListSessionsResponse
+	72,  // 115: turnable.service.v1.Response.kick:type_name -> turnable.service.v1.KickResponse
+	73,  // 116: turnable.service.v1.Response.session_event:type_name -> turnable.service.v1.SessionEvent
+	20,  // 117: turnable.service.v1.Response.restart_instance:type_name -> turnable.service.v1.RestartInstanceResponse
+	22,  // 118: turnable.service.v1.Response.update_instance:type_name -> turnable.service.v1.UpdateInstanceResponse
+	35,  // 119: turnable.service.v1.Response.update_provider:type_name -> turnable.service.v1.UpdateProviderResponse
+	76,  // 120: turnable.service.v1.Response.list_flags:type_name -> turnable.service.v1.ListFlagsResponse
+	78,  // 121: turnable.service.v1.Response.set_flag:type_name -> turnable.service.v1.SetFlagResponse
+	80,  // 122: turnable.service.v1.Response.add_vk_account:type_name -> turnable.service.v1.AddVkAccountResponse
+	85,  // 123: turnable.service.v1.Response.fetch_subscription:type_name -> turnable.service.v1.FetchSubscriptionResponse
+	96,  // 124: turnable.service.v1.Response.refresh_group:type_name -> turnable.service.v1.RefreshGroupResponse
+	100, // 125: turnable.service.v1.Response.list_vk_accounts:type_name -> turnable.service.v1.ListVkAccountsResponse
+	108, // 126: turnable.service.v1.Response.reorder_vk_accounts:type_name -> turnable.service.v1.ReorderVkAccountsResponse
+	109, // 127: turnable.service.v1.Response.vk_account_event:type_name -> turnable.service.v1.VkAccountEvent
+	88,  // 128: turnable.service.v1.Response.create_group:type_name -> turnable.service.v1.CreateGroupResponse
+	90,  // 129: turnable.service.v1.Response.list_groups:type_name -> turnable.service.v1.ListGroupsResponse
+	92,  // 130: turnable.service.v1.Response.update_group:type_name -> turnable.service.v1.UpdateGroupResponse
+	94,  // 131: turnable.service.v1.Response.delete_group:type_name -> turnable.service.v1.DeleteGroupResponse
+	97,  // 132: turnable.service.v1.Response.group_event:type_name -> turnable.service.v1.GroupEvent
+	102, // 133: turnable.service.v1.Response.delete_vk_account:type_name -> turnable.service.v1.DeleteVkAccountResponse
+	104, // 134: turnable.service.v1.Response.refresh_vk_accounts:type_name -> turnable.service.v1.RefreshVkAccountsResponse
+	106, // 135: turnable.service.v1.Response.get_version:type_name -> turnable.service.v1.GetVersionResponse
+	111, // 136: turnable.service.v1.Response.generate_client_config:type_name -> turnable.service.v1.GenerateClientConfigResponse
+	113, // 137: turnable.service.v1.Response.generate_keypair:type_name -> turnable.service.v1.GenerateKeypairResponse
+	117, // 138: turnable.service.v1.Response.calculate_mtu:type_name -> turnable.service.v1.CalculateMtuResponse
+	119, // 139: turnable.service.v1.Response.cache_dns:type_name -> turnable.service.v1.CacheDnsResponse
+	121, // 140: turnable.service.v1.Response.probe:type_name -> turnable.service.v1.ProbeResponse
+	63,  // 141: turnable.service.v1.StopInstanceResponse.UsageEntry.value:type_name -> turnable.service.v1.Usage
+	63,  // 142: turnable.service.v1.GetStatsResponse.CollectedEntry.value:type_name -> turnable.service.v1.Usage
+	143, // [143:143] is the sub-list for method output_type
+	143, // [143:143] is the sub-list for method input_type
+	143, // [143:143] is the sub-list for extension type_name
+	143, // [143:143] is the sub-list for extension extendee
+	0,   // [0:143] is the sub-list for field type_name
 }
 
 func init() { file_pkg_service_proto_service_proto_init() }
@@ -8225,10 +9843,11 @@ func file_pkg_service_proto_service_proto_init() {
 	file_pkg_service_proto_service_proto_msgTypes[9].OneofWrappers = []any{}
 	file_pkg_service_proto_service_proto_msgTypes[15].OneofWrappers = []any{}
 	file_pkg_service_proto_service_proto_msgTypes[28].OneofWrappers = []any{}
+	file_pkg_service_proto_service_proto_msgTypes[56].OneofWrappers = []any{}
 	file_pkg_service_proto_service_proto_msgTypes[61].OneofWrappers = []any{}
-	file_pkg_service_proto_service_proto_msgTypes[80].OneofWrappers = []any{}
-	file_pkg_service_proto_service_proto_msgTypes[84].OneofWrappers = []any{}
-	file_pkg_service_proto_service_proto_msgTypes[98].OneofWrappers = []any{
+	file_pkg_service_proto_service_proto_msgTypes[81].OneofWrappers = []any{}
+	file_pkg_service_proto_service_proto_msgTypes[85].OneofWrappers = []any{}
+	file_pkg_service_proto_service_proto_msgTypes[117].OneofWrappers = []any{
 		(*Request_StartServer)(nil),
 		(*Request_StartClient)(nil),
 		(*Request_StopInstance)(nil),
@@ -8265,8 +9884,16 @@ func file_pkg_service_proto_service_proto_init() {
 		(*Request_ListGroups)(nil),
 		(*Request_UpdateGroup)(nil),
 		(*Request_DeleteGroup)(nil),
+		(*Request_DeleteVkAccount)(nil),
+		(*Request_RefreshVkAccounts)(nil),
+		(*Request_GetVersion)(nil),
+		(*Request_GenerateClientConfig)(nil),
+		(*Request_GenerateKeypair)(nil),
+		(*Request_CalculateMtu)(nil),
+		(*Request_CacheDns)(nil),
+		(*Request_Probe)(nil),
 	}
-	file_pkg_service_proto_service_proto_msgTypes[99].OneofWrappers = []any{
+	file_pkg_service_proto_service_proto_msgTypes[118].OneofWrappers = []any{
 		(*Response_StartServer)(nil),
 		(*Response_StartClient)(nil),
 		(*Response_StopInstance)(nil),
@@ -8309,6 +9936,14 @@ func file_pkg_service_proto_service_proto_init() {
 		(*Response_UpdateGroup)(nil),
 		(*Response_DeleteGroup)(nil),
 		(*Response_GroupEvent)(nil),
+		(*Response_DeleteVkAccount)(nil),
+		(*Response_RefreshVkAccounts)(nil),
+		(*Response_GetVersion)(nil),
+		(*Response_GenerateClientConfig)(nil),
+		(*Response_GenerateKeypair)(nil),
+		(*Response_CalculateMtu)(nil),
+		(*Response_CacheDns)(nil),
+		(*Response_Probe)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -8316,7 +9951,7 @@ func file_pkg_service_proto_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_service_proto_service_proto_rawDesc), len(file_pkg_service_proto_service_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   103,
+			NumMessages:   124,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

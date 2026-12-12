@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"errors"
 	"net"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/theairblow/turnable/pkg/connection"
 )
 
 // Usage represents traffic in bytes from the server's point of view
@@ -265,6 +268,14 @@ func (c *countConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// CloseWrite finishes the sending side to the client when the connection supports it
+func (c *countConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.New("connection has no half-close")
+}
+
 // Stats returns server wide numbers
 func (s *TurnableServer) Stats() ServerStats {
 	t := s.tr
@@ -355,10 +366,31 @@ func (s *TurnableServer) KickUser(uuid string) int {
 	for _, ch := range victims {
 		ch.kick()
 	}
+
+	return max(len(victims), s.kickHandler(func(k connection.Kicker) int { return k.KickUser(uuid) }))
+}
+
+// KickUserRoutes closes the tunnels a user has on the given routes and returns how many it closed
+func (s *TurnableServer) KickUserRoutes(uuid string, routes map[string]bool) int {
+	victims := s.tr.victims(func() map[*channel]struct{} {
+		out := map[*channel]struct{}{}
+		if u := s.tr.users[uuid]; u != nil {
+			for ch := range u.chans {
+				if routes[ch.route] {
+					out[ch] = struct{}{}
+				}
+			}
+		}
+		return out
+	})
+
+	for _, ch := range victims {
+		ch.kick()
+	}
 	return len(victims)
 }
 
-// KickSession closes every tunnel of a session and returns how many it closed
+// KickSession closes a session with all its tunnels and returns how many tunnels it closed
 func (s *TurnableServer) KickSession(id string) int {
 	victims := s.tr.victims(func() map[*channel]struct{} {
 		if r := s.tr.sessions[id]; r != nil {
@@ -370,7 +402,19 @@ func (s *TurnableServer) KickSession(id string) int {
 	for _, ch := range victims {
 		ch.kick()
 	}
-	return len(victims)
+
+	return max(len(victims), s.kickHandler(func(k connection.Kicker) int { return k.KickSession(id) }))
+}
+
+// kickHandler ends sessions through the connection handler when it can
+func (s *TurnableServer) kickHandler(kick func(connection.Kicker) int) int {
+	s.handlerMu.RLock()
+	h := s.handler
+	s.handlerMu.RUnlock()
+	if k, ok := h.(connection.Kicker); ok {
+		return kick(k)
+	}
+	return 0
 }
 
 // Subscribe streams tunnel events until cancel is called, dropping them for slow readers

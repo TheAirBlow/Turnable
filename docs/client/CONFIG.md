@@ -62,6 +62,9 @@ Without `--platform`, every platform of the matching server(s) is a candidate, o
 - `--platform id1,@` tries `id1` first, then every other platform by priority - forcing `id1` ahead of the rest.
 - `--platform @,id1` tries every other platform by priority first, then `id1` last - forcing it behind the rest.
 - `--platform @` alone is the same as leaving `--platform` out.
+- `--platform !id1` drops `id1` and tries everything else by priority. `!id` works anywhere in the list and also removes the platform from `@`, so `--platform id2,@,!id1` tries `id2` first and then the rest without `id1`. A list with only exclusions behaves as if `@` came first.
+
+IDs that are not in the config are skipped instead of failing, so a subscription update that renames or removes a platform does not break a saved spec. If nothing is left to try, the spec fails.
 
 `--server list` prints every server in the config, and `--platform list` prints every server and platform. Both exit instead of connecting.
 

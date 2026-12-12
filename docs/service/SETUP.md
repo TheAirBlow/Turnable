@@ -56,7 +56,7 @@ The service will use these for encryption. Generate separate keypairs for the se
 | `pub_key`      | No       | Server's public ML-KEM-768 key for authentication (base64)         |
 | `priv_key`     | No       | Server's private ML-KEM-768 key for decryption (base64)            |
 | `allowed_keys` | No       | Client public keys with full control (base64)                      |
-| `readonly_keys`| No       | Client public keys that may only read: list, get, stats, sessions  |
+| `readonly_keys`| No       | Client public keys that may only read: list, get, stats, sessions. Their `get` hides server private keys and client configs, and subscription URLs are cut down to their host. User UUIDs stay visible, they are what stats and sessions are about |
 | `persist`      | No       | Save providers and instances to the data directory and restore them on start |
 
 > [!NOTE]
@@ -110,18 +110,25 @@ State is stored in the `service` folder of the data directory, the same one the 
 | `stop <id>` | Stops an instance and removes it with its persisted record |
 | `stop <id> keep` | Stops an instance but keeps it listed and persisted, it stays stopped after a service restart |
 | `restart <id>` | Rebuilds an instance from its stored config and starts it, also works for stopped and failed ones |
-| `start-server` / `start-client` options | `--server=<id>` names the server in user access rules (`start-server`, default `main`) or picks the server to connect to (`start-client`). `--platform=<id1,id2,@,...>` is a client's platform spec: a comma separated list tried in that order, "@" for the rest by priority (see [client configuration](../client/CONFIG.md#choosing-a-server-and-platform)). `--force-platform` keeps a client on the first platform forever instead of moving on once it runs out of retries, and `--retries=<n>` overrides every platform's `fallback.retries` for that client. A subscription URL as the config adds `--option=<n>`, `--refresh=<minutes>` and `--no-refresh`, and `--group=<id>` joins a group, see [Subscriptions](../SUBSCRIPTIONS.md) |
-| `update-instance <id> [name=] [autostart=] [config=] [listen=] [group=]` | Changes an instance, a new `config` or `listen` restarts it, also when it is stopped. `group=<id>` moves it to a plain group, `group=none` removes it from its group |
+| `start-server` / `start-client` options | `--server=<id>` names the server in user access rules (`start-server`, default `main`) or picks the server to connect to (`start-client`). `--platform=<id1,!id2,@,...>` is a client's platform spec: a comma separated list tried in that order, "@" for the rest by priority, "!id" to drop a platform and never try it, IDs missing from the config are skipped (see [client configuration](../client/CONFIG.md#choosing-a-server-and-platform)). `--force-platform` keeps a client on the first platform forever instead of moving on once it runs out of retries, and `--retries=<n>` overrides every platform's `fallback.retries` for that client. `start-client` requires `--group=<id>`, every client belongs to a group, and `--option=<n or name>` picks the connection when the group is a subscription, see [Subscriptions](../SUBSCRIPTIONS.md). `start-server` answers once the server has tried to start, so a bind or config failure comes back as the error and no instance is left behind |
+| `update-instance <id> [name=] [autostart=] [config=] [listen=] [group=] [platform=] [force-platform=] [retries=] [option=<n\|name>] [server=] [provider=]` | Changes an instance, a new `config`, `listen`, `platform`, `force-platform`, `retries`, `server` or `provider` restarts it, also when it is stopped. `server=<id>` is the server a client connects to, or the server ID in user access rules for a server. `provider=<uuid>` moves a server instance to another provider. `retries=default` drops the override. `group=<id>` moves it to another plain group, `option=<n or name>` switches a subscription member to another connection without disconnecting. `get <id>` shows the current server, provider and platform settings, and the instance info carries the last start `error` and the `active_server_id` and `active_platform_id` of a client, an `UPDATED` event follows when they change. The whole update is applied in one step, so a failed request changes nothing |
 | `groups` / `create-group` / `update-group` / `delete-group` / `refresh-group` | Manage [groups](../SUBSCRIPTIONS.md#service-mode), a subscription is a group of type `subscription` |
 | `fetch-subscription <url>` | Shows what a [subscription](../SUBSCRIPTIONS.md) offers without starting anything |
 | `vk-accounts` / `vk-reorder <id>...` | Lists the VK accounts in the order they are tried, or moves the listed ones to the front |
+| `vk-delete <id>` / `vk-refresh [id...]` | Removes a VK account, or refreshes the listed accounts' cookies now, all of them when none is listed |
+| `version` | Prints the version of the service (`GetVersion`). The service also announces its version in the hello it sends on every new connection, before any authentication, and the client prints it when it connects |
+| `generate-config <user_uuid> [route_id...] [--server=<id,id>] [--json]` | Builds a client config for a user out of the server instances the service runs, like `turnable config generate` (`GenerateClientConfig`) |
+| `keygen` | Generates an ML-KEM-768 key pair (`GenerateKeypair`) |
+| `mtu [config\|@file] <base_mtu>` | Prints the MTU left for tunneled traffic (`CalculateMtu`), also for read-only keys |
+| `cache-dns` | Warms up the DNS cache (`CacheDns`) |
+| `probe <services_file\|@file> [--force]` | Checks which services are reachable from the service host (`Probe`), results are JSON lines. At most 4096 URLs, 256 connections at once and 60 seconds per request |
 | `update-provider <uuid> [name=] [config=]` | Renames a provider or reloads it with a new config of the same type |
 | `add-route` / `update-route` | Adds or replaces a route: `<provider> <id> <address:port> [socket] [name] [port_hint] [public]` |
-| `add-user` / `update-user` | Adds or replaces a user: `<provider> <uuid> [allowed_routes] [disallowed_routes] [server.<id>.allowed=<list>] [server.<id>.disallowed=<list>]` |
+| `add-user` / `update-user` | Adds or replaces a user: `<provider> <uuid> [allowed_routes] [disallowed_routes] [server.<id>.allowed=<list>] [server.<id>.disallowed=<list>]`. Unknown route or platform IDs are rejected. Deleting a route also removes it from every user, and a user who loses a route or platform, or is removed by `update-provider`, has their open tunnels closed |
 | `flags` | Lists every runtime flag with its type, value, default and description (see [Runtime Flags](../REFERENCE.md#runtime-flags)) |
-| `set-flag <key> <value>` | Sets a runtime flag live, fails if the flag is locked (the service always locks `non_interactive` to `true`) |
+| `set-flag <key> <value>` | Sets a runtime flag live, fails if the flag is locked (the service always locks `non_interactive` to `true`). With persistence on, flags that differ from their default are saved and come back after a restart, unless the environment or `-f` already changed them |
 
-`delete-instance <id>` does the same as `stop <id>`. A request that gets no answer within 30 seconds fails with a timeout and the connection stays usable, since responses carry the ID of their request. A host that fails the handshake 5 times within a minute is blocked for a minute.
+`delete-instance <id>` does the same as `stop <id>`, and the response of a server instance carries the usage nobody had collected yet. A request that gets no answer within 30 seconds fails with a timeout and the connection stays usable, since responses carry the ID of their request. A host that fails the handshake 5 times within a minute is blocked for a minute.
 
 ## 6. Stats and control for panels
 Server instances count traffic per user and keep track of live sessions, so a panel does not need to guess:
@@ -130,10 +137,10 @@ Server instances count traffic per user and keep track of live sessions, so a pa
 |---|---|
 | `stats <id> [collect [ack]]` (`GetStats`, `CollectStats`) | Server totals and every user seen: traffic, live tunnels, connected IPs, last seen. With `collect` it also returns what each user moved since the previous collect and starts counting again, which is what a panel polls to add usage up. With an `ack` token (`CollectStats`), a batch is repeated until the panel sends back its `collect_token`, so a lost response loses nothing |
 | `sessions <id>` (`ListSessions`) | Live sessions with their user, route, address and traffic |
-| `kick-user <id> <user_uuid>` (`KickUser`) | Closes all tunnels of a user, they can reconnect unless removed from the provider |
-| `kick-session <id> <session_id>` (`KickSession`) | Closes all tunnels of a session |
+| `kick-user <id> <user_uuid>` (`KickUser`) | Closes all sessions and tunnels of a user, they can reconnect unless removed from the provider |
+| `kick-session <id> <session_id>` (`KickSession`) | Closes a session with all its tunnels |
 
-Tunnel open and close events are pushed to every connected client as `SessionEvent` (`EventSession` in the Go client). Deleting a user from a provider also closes their live tunnels. Traffic is counted from the server's point of view: up is what clients sent into the tunnel, down is what came back.
+Tunnel open and close events are pushed to every connected client as `SessionEvent` (`EventSession` in the Go client). Deleting a user from a provider closes their sessions, and a session never accepts new streams once its user lost the platform or route. Losing a single route closes only the tunnels on it. Traffic is counted from the server's point of view: up is what clients sent into the tunnel, down is what came back.
 
 Usage not yet collected is saved to the data directory every 30 seconds and when the service stops, so a restart keeps it. A hard crash can lose up to 30 seconds.
 

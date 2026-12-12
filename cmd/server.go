@@ -8,7 +8,6 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
-	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/engine"
 	"github.com/theairblow/turnable/pkg/flags"
@@ -41,7 +40,9 @@ func newServerCommand() *cobra.Command {
 // serverMain runs the server command
 func serverMain(opts *serverOptions) error {
 	if opts.verbose {
-		common.SetLogLevel(int(slog.LevelDebug))
+		if err := flags.Set("logging.min_level", "debug"); err != nil {
+			return err
+		}
 	}
 
 	if err := flags.Set("non_interactive", "true"); err != nil {
@@ -65,24 +66,10 @@ func serverMain(opts *serverOptions) error {
 	var servers []*engine.TurnableServer
 
 	for serverKey := range serversConfig.Servers {
-		serverConfig, err := serversConfig.GetServerConfig(serverKey)
+		server, err := startConfiguredServer(&serversConfig, serverKey)
 		if err != nil {
-			return fmt.Errorf("failed to get config for server %q: %w", serverKey, err)
-		}
-
-		providerConfig, err := serversConfig.GetProvider(serverConfig.Provider)
-		if err != nil {
-			return fmt.Errorf("failed to get provider for server %q: %w", serverKey, err)
-		}
-
-		providerData := serversConfig.Providers[serverConfig.Provider]
-		if err := providerConfig.Update(providerData); err != nil {
-			return fmt.Errorf("failed to update provider for server %q: %w", serverKey, err)
-		}
-
-		server := engine.NewTurnableServer(serverKey, serverConfig, providerConfig)
-		if err := server.Start(); err != nil {
-			return fmt.Errorf("failed to start server %q: %w", serverKey, err)
+			stopServers(servers)
+			return err
 		}
 
 		servers = append(servers, server)
@@ -104,11 +91,40 @@ func serverMain(opts *serverOptions) error {
 	}()
 
 	slog.Info("stopping turnable servers")
+	stopServers(servers)
+
+	return nil
+}
+
+// startConfiguredServer builds and starts one server of a servers config
+func startConfiguredServer(cfg *config.ServersConfig, serverKey string) (*engine.TurnableServer, error) {
+	serverConfig, err := cfg.GetServerConfig(serverKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get config for server %q: %w", serverKey, err)
+	}
+
+	providerConfig, err := cfg.GetProvider(serverConfig.Provider)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get provider for server %q: %w", serverKey, err)
+	}
+
+	if err := providerConfig.Update(cfg.Providers[serverConfig.Provider]); err != nil {
+		return nil, fmt.Errorf("failed to update provider for server %q: %w", serverKey, err)
+	}
+
+	server := engine.NewTurnableServer(serverKey, serverConfig, providerConfig)
+	if err := server.Start(); err != nil {
+		return nil, fmt.Errorf("failed to start server %q: %w", serverKey, err)
+	}
+
+	return server, nil
+}
+
+// stopServers stops every server, logging the ones that fail
+func stopServers(servers []*engine.TurnableServer) {
 	for _, server := range servers {
 		if err := server.Stop(); err != nil {
 			slog.Error("failed to stop server", "error", err)
 		}
 	}
-
-	return nil
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -93,7 +92,7 @@ func (D *Handler) Connect(target *config.ClientTarget) (<-chan connection.Connec
 	c.events = connection.NewEventStream()
 	c.mu.Unlock()
 
-	D.reconnect("initial connect")
+	D.reconnect(connection.ReasonInitialConnect)
 	return c.events.Chan(), nil
 }
 
@@ -134,11 +133,6 @@ func (D *Handler) connectSession() error {
 	if err != nil {
 		return err
 	}
-	if connection.QuitAfterAuth() {
-		D.logger().Info("quit_after_auth set, quitting...")
-		os.Exit(0)
-	}
-
 	ctx, cancel := context.WithCancel(parent)
 	want := D.peerCount(plat, target)
 	dials := dialPeers(ctx, plat, want)
@@ -296,6 +290,17 @@ func (D *Handler) openPlatform(ctx context.Context, target *config.ClientTarget)
 	}
 	handler.SetLogger(D.logger())
 
+	plat, err := D.openAuthorized(ctx, handler, target)
+	if err == nil && connection.QuitAfterAuth() {
+		D.logger().Info("quit_after_auth set, disconnecting")
+		_ = plat.Close()
+		return nil, connection.ErrQuitAfterAuth
+	}
+	return plat, err
+}
+
+// openAuthorized opens the platform session, relaying its handshake through the server when it needs external signaling
+func (D *Handler) openAuthorized(ctx context.Context, handler platform.Handler, target *config.ClientTarget) (platform.Session, error) {
 	req := platform.OpenRequest{Gateway: target.Server.Gateway, Cloak: target.Server.Cloak}
 	plat, err := handler.Open(ctx, req)
 	var ext *platform.ExternalSignalingError
@@ -310,16 +315,13 @@ func (D *Handler) openPlatform(ctx context.Context, target *config.ClientTarget)
 	return handler.Open(ctx, req)
 }
 
-// externalSignaling sends a platform's handshake through signaling_only entries until one answers
+// externalSignaling sends a platform's handshake through the server's other platforms until one answers, signaling_only ones first
 func (D *Handler) externalSignaling(ctx context.Context, target *config.ClientTarget, request []byte) ([]byte, error) {
 	body, _ := json.Marshal(extSignalRequest{Platform: target.EntryID, Request: request})
-	errs := []error{errors.New("no signaling_only platform is configured")}
+	errs := []error{errors.New("the server has no other platform to relay through")}
 
-	for _, entryID := range target.Server.Platforms.IDs() {
+	for _, entryID := range target.Server.SignalingOrder(target.EntryID) {
 		entry, _ := target.Server.Platforms.Get(entryID)
-		if !entry.SignalingOnly {
-			continue
-		}
 
 		resp, err := func() ([]byte, error) {
 			handler, err := platform.NewHandler(entry)

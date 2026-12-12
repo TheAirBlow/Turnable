@@ -58,6 +58,7 @@ type Client struct {
 	eventCh chan Event        // pushed events
 	done    chan struct{}     // closed when the connection ends
 	timeout time.Duration     // request timeout
+	version string            // Turnable version the service announced when connecting
 	nextID  uint64            // last request ID handed out, guarded by reqMu
 	pending atomic.Uint64     // ID of the request awaiting a response
 
@@ -90,7 +91,7 @@ func NewClient(network, addr string, opts ClientOptions) (*Client, error) {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
 
-	wrapped, err := clientHandshake(nc, kp, serverPub)
+	wrapped, serverVersion, err := clientHandshake(nc, kp, serverPub)
 	if err != nil {
 		_ = nc.Close()
 		return nil, err
@@ -103,6 +104,7 @@ func NewClient(network, addr string, opts ClientOptions) (*Client, error) {
 
 	c := &Client{
 		timeout: timeout,
+		version: serverVersion,
 		conn:    wrapped,
 		respCh:  make(chan *pb.Response, 1),
 		eventCh: make(chan Event, 256),
@@ -110,6 +112,11 @@ func NewClient(network, addr string, opts ClientOptions) (*Client, error) {
 	}
 	go c.readLoop()
 	return c, nil
+}
+
+// ServerVersion returns the Turnable version the service announced when connecting, empty when it did not say
+func (c *Client) ServerVersion() string {
+	return c.version
 }
 
 // Close closes the client connection
@@ -279,8 +286,8 @@ func (c *Client) StartServer(config, instanceID, name, providerUUID, serverID st
 	return "", fmt.Errorf("unexpected response type")
 }
 
-// StartClient requests a new client instance
-func (c *Client) StartClient(config string, listenAddrs []string, instanceID, name, serverID, platformID string, autostart, forcePlatform bool, retries *int) (string, error) {
+// StartClient requests a new client instance in a group
+func (c *Client) StartClient(config string, listenAddrs []string, instanceID, name, serverID, platformID, groupID string, autostart, forcePlatform bool, retries *int) (string, error) {
 	var retriesPB *int32
 	if retries != nil {
 		n := int32(*retries)
@@ -299,6 +306,7 @@ func (c *Client) StartClient(config string, listenAddrs []string, instanceID, na
 				PlatformId:    platformID,
 				ForcePlatform: forcePlatform,
 				Retries:       retriesPB,
+				GroupId:       groupID,
 			},
 		},
 	}
@@ -318,7 +326,7 @@ func (c *Client) StartClient(config string, listenAddrs []string, instanceID, na
 	return "", fmt.Errorf("unexpected response type")
 }
 
-// StartClientRequest requests a new client instance from a full request, which is how a subscription URL is started
+// StartClientRequest requests a new client instance from a full request, which is how a subscription connection is picked
 func (c *Client) StartClientRequest(req *pb.StartClientRequest) (string, error) {
 	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_StartClient{StartClient: req}})
 	if err != nil {
@@ -466,6 +474,141 @@ func (c *Client) ReorderVkAccounts(accountIDs []string) ([]*pb.VkAccountInfo, er
 	}
 
 	return nil, fmt.Errorf("unexpected response type")
+}
+
+// DeleteVkAccount removes a VK account
+func (c *Client) DeleteVkAccount(accountID string) error {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_DeleteVkAccount{DeleteVkAccount: &pb.DeleteVkAccountRequest{AccountId: accountID}}})
+	if err != nil {
+		return err
+	}
+
+	if dr := resp.GetDeleteVkAccount(); dr != nil {
+		if dr.Error != "" {
+			return fmt.Errorf("delete vk account: %s", dr.Error)
+		}
+		return nil
+	}
+
+	return fmt.Errorf("unexpected response type")
+}
+
+// RefreshVkAccounts refreshes the listed VK accounts, every one when none is listed, and returns them with why each failed one did
+func (c *Client) RefreshVkAccounts(accountIDs []string) ([]*pb.VkAccountInfo, map[string]string, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_RefreshVkAccounts{RefreshVkAccounts: &pb.RefreshVkAccountsRequest{AccountIds: accountIDs}}})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if rr := resp.GetRefreshVkAccounts(); rr != nil {
+		if rr.Error != "" {
+			return nil, nil, fmt.Errorf("refresh vk accounts: %s", rr.Error)
+		}
+		return rr.Accounts, rr.Errors, nil
+	}
+
+	return nil, nil, fmt.Errorf("unexpected response type")
+}
+
+// Version returns the service's version
+func (c *Client) Version() (string, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_GetVersion{GetVersion: &pb.GetVersionRequest{}}})
+	if err != nil {
+		return "", err
+	}
+
+	if vr := resp.GetGetVersion(); vr != nil {
+		return vr.Version, nil
+	}
+
+	return "", fmt.Errorf("unexpected response type")
+}
+
+// GenerateClientConfig builds a client config for a user out of the running servers
+func (c *Client) GenerateClientConfig(userUUID string, routeIDs, serverIDs []string, asJSON bool) (string, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_GenerateClientConfig{GenerateClientConfig: &pb.GenerateClientConfigRequest{
+		UserUuid: userUUID, RouteIds: routeIDs, ServerIds: serverIDs, Json: asJSON,
+	}}})
+	if err != nil {
+		return "", err
+	}
+
+	if r := resp.GetGenerateClientConfig(); r != nil {
+		if r.Error != "" {
+			return "", fmt.Errorf("generate client config: %s", r.Error)
+		}
+		return r.Config, nil
+	}
+
+	return "", fmt.Errorf("unexpected response type")
+}
+
+// GenerateKeypair asks the service for a new ML-KEM-768 key pair
+func (c *Client) GenerateKeypair() (pub, priv string, err error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_GenerateKeypair{GenerateKeypair: &pb.GenerateKeypairRequest{}}})
+	if err != nil {
+		return "", "", err
+	}
+
+	if r := resp.GetGenerateKeypair(); r != nil {
+		if r.Error != "" {
+			return "", "", fmt.Errorf("generate keypair: %s", r.Error)
+		}
+		return r.PubKey, r.PrivKey, nil
+	}
+
+	return "", "", fmt.Errorf("unexpected response type")
+}
+
+// CalculateMTU breaks down the per-packet overhead of a client config, or of a TURN platform with no cloak when config is empty
+func (c *Client) CalculateMTU(config string, baseMTU int) (*pb.CalculateMtuResponse, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_CalculateMtu{CalculateMtu: &pb.CalculateMtuRequest{Config: config, BaseMtu: int32(baseMTU)}}})
+	if err != nil {
+		return nil, err
+	}
+
+	if r := resp.GetCalculateMtu(); r != nil {
+		if r.Error != "" {
+			return nil, fmt.Errorf("calculate mtu: %s", r.Error)
+		}
+		return r, nil
+	}
+
+	return nil, fmt.Errorf("unexpected response type")
+}
+
+// CacheDNS warms up the DNS cache of the service
+func (c *Client) CacheDNS() error {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_CacheDns{CacheDns: &pb.CacheDnsRequest{}}})
+	if err != nil {
+		return err
+	}
+
+	if r := resp.GetCacheDns(); r != nil {
+		if r.Error != "" {
+			return fmt.Errorf("cache dns: %s", r.Error)
+		}
+		return nil
+	}
+
+	return fmt.Errorf("unexpected response type")
+}
+
+// Probe checks which services are reachable from the service, results are JSON lines
+func (c *Client) Probe(req *pb.ProbeRequest) (string, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_Probe{Probe: req}})
+	if err != nil {
+		return "", err
+	}
+
+	if r := resp.GetProbe(); r != nil {
+		if r.Error != "" {
+			return r.Results, fmt.Errorf("probe: %s", r.Error)
+		}
+		return r.Results, nil
+	}
+
+	return "", fmt.Errorf("unexpected response type")
 }
 
 // StopInstance stops and removes an instance together with its persisted record

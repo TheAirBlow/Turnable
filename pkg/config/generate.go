@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/mlkem"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"reflect"
@@ -231,4 +233,14 @@ func priority(r providers.Route) int {
 	}
 
 	return r.Name.Multiple.Priority
+}
+
+// GenerateKeyPair generates an ML-KEM-768 key pair as base64 strings
+func GenerateKeyPair() (pub, priv string, err error) {
+	dk, err := mlkem.GenerateKey768()
+	if err != nil {
+		return "", "", err
+	}
+
+	return base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes()), base64.StdEncoding.EncodeToString(dk.Bytes()), nil
 }

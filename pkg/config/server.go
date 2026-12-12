@@ -163,7 +163,7 @@ func (s ServerConfig) Validate() error {
 		needsGateway = needsGateway || needs
 	}
 
-	if err := validateRetries(s.Fallback.Retries); err != nil {
+	if err := ValidateRetries(s.Fallback.Retries); err != nil {
 		return err
 	}
 
@@ -208,33 +208,37 @@ func (s ServerConfig) ValidateUsers(serverID string, provider providers.Provider
 	}
 
 	for _, user := range provider.GetAllUsers() {
-		if _, err := uuid.Parse(user.UUID); err != nil {
-			return fmt.Errorf("invalid user uuid: %s", user.UUID)
-		}
-
-		lists := map[string][]string{"routes.allowed": user.Routes.Allowed, "routes.disallowed": user.Routes.Disallowed}
-		for name, ids := range lists {
-			for _, id := range ids {
-				if !routes[id] {
-					return fmt.Errorf("user %s: %s refers to unknown route %q", user.UUID, name, id)
-				}
-			}
-		}
-
-		for id := range user.Routes.Overrides {
-			if !routes[id] {
-				return fmt.Errorf("user %s: routes.overrides refers to unknown route %q", user.UUID, id)
-			}
-		}
-
-		access, ok := user.Servers[serverID]
-		if !ok {
-			continue
-		}
-
-		if err := s.validateAccess(user.UUID, access); err != nil {
+		if err := s.ValidateUser(serverID, user, routes); err != nil {
 			return err
 		}
+	}
+
+	return nil
+}
+
+// ValidateUser checks one user's references against this server and the given route IDs
+func (s ServerConfig) ValidateUser(serverID string, user providers.User, routes map[string]bool) error {
+	if _, err := uuid.Parse(user.UUID); err != nil {
+		return fmt.Errorf("invalid user uuid: %s", user.UUID)
+	}
+
+	lists := map[string][]string{"routes.allowed": user.Routes.Allowed, "routes.disallowed": user.Routes.Disallowed}
+	for name, ids := range lists {
+		for _, id := range ids {
+			if !routes[id] {
+				return fmt.Errorf("user %s: %s refers to unknown route %q", user.UUID, name, id)
+			}
+		}
+	}
+
+	for id := range user.Routes.Overrides {
+		if !routes[id] {
+			return fmt.Errorf("user %s: routes.overrides refers to unknown route %q", user.UUID, id)
+		}
+	}
+
+	if access, ok := user.Servers[serverID]; ok {
+		return s.validateAccess(user.UUID, access)
 	}
 
 	return nil

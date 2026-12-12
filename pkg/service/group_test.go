@@ -87,8 +87,20 @@ func TestSubscriptionGroup(t *testing.T) {
 		t.Fatal("a fresh service has groups")
 	}
 
-	// A subscription URL creates a subscription group with its first member
-	id1, err := s.startClient(&pb.StartClientRequest{Config: srv.URL, Name: "first"}, nil)
+	// A client needs a group and a subscription URL is not a client config
+	if _, err := s.startClient(&pb.StartClientRequest{Config: oneA}, nil); err == nil {
+		t.Fatal("a client without a group was accepted")
+	}
+	created, err := s.createGroup(context.Background(), "", srv.URL, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gid := created.ID
+	if _, err := s.startClient(&pb.StartClientRequest{Config: srv.URL, GroupId: gid}, nil); err == nil {
+		t.Fatal("a subscription URL was accepted as a client config")
+	}
+
+	id1, err := s.startClient(&pb.StartClientRequest{GroupId: gid, Name: "first"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,10 +109,9 @@ func TestSubscriptionGroup(t *testing.T) {
 		t.Fatalf("groups = %+v", groups)
 	}
 	info := groups[0].Subscription
-	if !info.AutoRefresh || info.RefreshMinutes != 30 || info.Upload != 1 || info.Total != 10 || len(info.Options) != 2 {
+	if !info.AutoRefresh || info.RefreshMinutes != 30 || info.Upload != 1 || info.Total != 10 || len(info.Options) != 2 || len(info.Options[0].Platforms) != 1 {
 		t.Fatalf("subscription defaults: %+v", info)
 	}
-	gid := groups[0].Id
 	if s.instance(id1).rawConfig() != oneA || s.instance(id1).group() != gid {
 		t.Fatal("first member does not run connection 0 of the group")
 	}
@@ -153,7 +164,7 @@ func TestSubscriptionGroup(t *testing.T) {
 
 	// Refresh settings
 	off, minutes := false, int32(5)
-	if err := s.updateGroup(&pb.UpdateGroupRequest{GroupId: gid, SubscriptionAutoRefresh: &off, SubscriptionRefreshMinutes: &minutes}); err != nil {
+	if err := s.updateGroup(context.Background(), &pb.UpdateGroupRequest{GroupId: gid, SubscriptionAutoRefresh: &off, SubscriptionRefreshMinutes: &minutes}); err != nil {
 		t.Fatal(err)
 	}
 	if info := s.groupProto(g).Subscription; info.AutoRefresh || info.NextRefresh != 0 || info.RefreshMinutes != 5 || g.src.due(time.Now().Add(time.Hour)) {
@@ -184,12 +195,12 @@ func TestSubscriptionGroup(t *testing.T) {
 		t.Fatal("member link was not restored")
 	}
 
-	// Deleting the group leaves its instances running their last connection
+	// Deleting the group moves its instances to the default group, still running their last connection
 	if err := restarted.deleteGroup(gid, false); err != nil {
 		t.Fatal(err)
 	}
-	if left := restarted.instance(id1); left == nil || left.group() != "" || left.link != nil || len(restarted.listGroups()) != 0 {
-		t.Fatal("instances did not leave the deleted group")
+	if left := restarted.instance(id1); left == nil || left.group() != defaultGroupID || left.link != nil || len(restarted.listGroups()) != 1 {
+		t.Fatal("instances did not move to the default group")
 	}
 }
 
@@ -206,7 +217,7 @@ func TestPlainGroup(t *testing.T) {
 		t.Fatalf("plain group: %+v, %v", g, err)
 	}
 	off := false
-	if err := s.updateGroup(&pb.UpdateGroupRequest{GroupId: g.ID, SubscriptionAutoRefresh: &off}); err == nil {
+	if err := s.updateGroup(context.Background(), &pb.UpdateGroupRequest{GroupId: g.ID, SubscriptionAutoRefresh: &off}); err == nil {
 		t.Fatal("refresh settings were accepted on a plain group")
 	}
 
@@ -222,11 +233,18 @@ func TestPlainGroup(t *testing.T) {
 	}
 
 	none := ""
-	if err := s.updateInstance(&pb.UpdateInstanceRequest{InstanceId: id, GroupId: &none}); err != nil {
+	if err := s.updateInstance(&pb.UpdateInstanceRequest{InstanceId: id, GroupId: &none}); err == nil {
+		t.Fatal("an instance was taken out of its group")
+	}
+	other, err := s.createGroup(context.Background(), "other", "", nil, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.groupProto(g).InstanceIds) != 0 {
-		t.Fatal("instance did not leave the group")
+	if err := s.updateInstance(&pb.UpdateInstanceRequest{InstanceId: id, GroupId: &other.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.groupProto(g).InstanceIds) != 0 || len(s.groupProto(other).InstanceIds) != 1 {
+		t.Fatal("instance did not move groups")
 	}
 	if err := s.updateInstance(&pb.UpdateInstanceRequest{InstanceId: id, GroupId: &g.ID}); err != nil {
 		t.Fatal(err)
@@ -250,11 +268,15 @@ func TestUpdateStoppedInstance(t *testing.T) {
 	newCfg := testClientURL(t, key, "203.0.113.2:5000", "")
 
 	s := startTestService(t)
-	id, err := s.startClient(&pb.StartClientRequest{Config: oldCfg}, nil)
+	g, err := s.createGroup(context.Background(), "mine", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.stopInstance(id, true); err != nil {
+	id, err := s.startClient(&pb.StartClientRequest{Config: oldCfg, GroupId: g.ID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.stopInstance(id, true); err != nil {
 		t.Fatal(err)
 	}
 

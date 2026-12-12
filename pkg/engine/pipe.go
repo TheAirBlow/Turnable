@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -26,13 +27,17 @@ func pipeStreams(a, b io.ReadWriteCloser) {
 		defer wg.Done()
 
 		n, err := copyStream(dst, src)
-		if err != nil {
+		if err != nil && !errors.Is(err, io.EOF) {
 			slog.Debug("pipe copy done", "direction", direction, "bytes", n, "error", err)
-		} else {
-			slog.Debug("pipe copy done", "direction", direction, "bytes", n)
+			hardClose()
+			return
 		}
 
-		hardClose()
+		slog.Debug("pipe copy done", "direction", direction, "bytes", n)
+		// The source finished sending, so the other side may still answer
+		if cw, ok := dst.(interface{ CloseWrite() error }); !ok || cw.CloseWrite() != nil {
+			hardClose()
+		}
 	}
 
 	go runCopy("a->b", b, a)

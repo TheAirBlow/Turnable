@@ -178,8 +178,8 @@ func ValidatePrivKey(s string) error {
 	return nil
 }
 
-// validateRetries checks that n is -1 or a non-negative retry count
-func validateRetries(n int) error {
+// ValidateRetries checks that n is -1 or a non-negative retry count
+func ValidateRetries(n int) error {
 	if n < -1 {
 		return fmt.Errorf("invalid fallback.retries: %d (must be -1 or greater)", n)
 	}

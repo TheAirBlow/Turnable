@@ -169,6 +169,11 @@ func (c *TurnableClient) connectBackend(target *config.ClientTarget) error {
 	}
 
 	c.targetMu.Lock()
+	if c.ctx.Err() != nil {
+		c.targetMu.Unlock()
+		_ = connHandler.Close()
+		return c.ctx.Err()
+	}
 	c.target = target
 	c.handler = connHandler
 	c.targetMu.Unlock()

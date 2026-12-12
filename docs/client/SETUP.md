@@ -28,7 +28,7 @@ Point your VPN or proxy client to the address where Turnable is listening. That'
 ```
 -l, --listen string    local TCP/UDP listen address (ip:port) (default "127.0.0.1:0")
 -s, --server string    server to connect to, or "list" to print every available one
--p, --platform string  comma separated platform IDs tried in that order, "@" for the rest by priority, or "list" to print every available one
+-p, --platform string  comma separated platform IDs tried in that order, "@" for the rest by priority, "!id" to drop one, or "list" to print every available one
     --force-platform   never switch to another platform once this one runs out of retries
 -r, --retries int      override every platform's fallback.retries (-1 retries forever)
 -o, --option string    subscription connection by list position or name, "list" prints them

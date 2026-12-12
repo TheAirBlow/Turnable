@@ -30,7 +30,7 @@ type Instance struct {
 	forcePlatform bool                   // Stay on platformID when its retries run out, clients only
 	retries       *int                   // Overrides fallback.retries when set, clients only
 	groupID       string                 // Group the instance belongs to, empty for none, guarded by metaMu
-	link          *subscriptionLink      // Connection of its group's subscription the client follows, nil when it has none
+	link          *subscriptionLink      // Connection of its group's subscription the client follows, nil when it has none, guarded by metaMu
 	server        *engine.TurnableServer // Server instance, nil for clients
 	client        *engine.TurnableClient // Client instance, nil for servers
 	status        atomic.Int32           // Current status
@@ -39,6 +39,9 @@ type Instance struct {
 	stopped       bool                   // Whether Stop was called
 	unsubscribe   func()                 // Stops the session event feed, servers only
 	attempt       atomic.Int32           // Failed starts in a row, drives the retry backoff
+	lastErr       string                 // Why the last start failed, empty while it works, guarded by metaMu
+	settled       chan struct{}          // Closed once the first start attempt has finished
+	settleOnce    sync.Once              // Closes settled
 
 	usageMu sync.Mutex              // Guards unacked and token
 	unacked map[string]engine.Usage // Collected usage the panel has not confirmed, servers only
@@ -90,10 +93,44 @@ func (i *Instance) setGroup(id string) {
 	i.groupID = id
 }
 
-// leaveGroup removes the instance from its group, it keeps the config it runs
-func (i *Instance) leaveGroup() {
-	i.setGroup("")
+// moveToPlainGroup moves the instance to a plain group, it keeps the config it runs
+func (i *Instance) moveToPlainGroup(id string) {
+	i.metaMu.Lock()
+	defer i.metaMu.Unlock()
+	i.groupID, i.link = id, nil
+}
+
+// getLink returns the connection of its group's subscription the instance follows, nil when it has none
+func (i *Instance) getLink() *subscriptionLink {
+	i.metaMu.RLock()
+	defer i.metaMu.RUnlock()
+	return i.link
+}
+
+// clearLink stops the instance following its group's subscription
+func (i *Instance) clearLink() {
+	i.metaMu.Lock()
+	defer i.metaMu.Unlock()
 	i.link = nil
+}
+
+// failure returns why the last start failed
+func (i *Instance) failure() string {
+	i.metaMu.RLock()
+	defer i.metaMu.RUnlock()
+	return i.lastErr
+}
+
+// setFailure records why the last start failed, empty clears it
+func (i *Instance) setFailure(msg string) {
+	i.metaMu.Lock()
+	defer i.metaMu.Unlock()
+	i.lastErr = msg
+}
+
+// settle marks the first start attempt as finished
+func (i *Instance) settle() {
+	i.settleOnce.Do(func() { close(i.settled) })
 }
 
 // rawConfig returns the raw config
@@ -125,7 +162,7 @@ func (i *Instance) spec() instanceSpec {
 		forcePlatform: i.forcePlatform,
 		retries:       i.retries,
 		groupID:       i.group(),
-		link:          i.link,
+		link:          i.getLink(),
 		server:        i.server != nil,
 	}
 }
@@ -258,6 +295,13 @@ func (i *Instance) Info() *pb.InstanceInfo {
 		Autostart: autostart,
 		Type:      i.Type(),
 		GroupId:   i.group(),
+		Error:     i.failure(),
+	}
+
+	if i.client != nil {
+		if t := i.client.Target(); t != nil {
+			info.ActiveServerId, info.ActivePlatformId = t.ServerID, t.EntryID
+		}
 	}
 
 	return info

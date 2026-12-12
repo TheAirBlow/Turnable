@@ -11,6 +11,7 @@ import (
 	"time"
 
 	pb "github.com/theairblow/turnable/pkg/service/proto"
+	"github.com/theairblow/turnable/pkg/version"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -137,6 +138,7 @@ func serverHandshake(nc net.Conn, kp *KeyPair, keys *keyring) (net.Conn, []byte,
 		Magic:        "TSVC",
 		Version:      serviceVersion,
 		AuthRequired: kp != nil,
+		AppVersion:   version.String(),
 	}
 	if kp != nil {
 		hello.PublicKey = kp.pubKeyBytes
@@ -191,42 +193,42 @@ func serverHandshake(nc net.Conn, kp *KeyPair, keys *keyring) (net.Conn, []byte,
 }
 
 // clientHandshake negotiates encryption, failing when a pinned server key does not match
-func clientHandshake(nc net.Conn, kp *KeyPair, serverPub []byte) (net.Conn, error) {
+func clientHandshake(nc net.Conn, kp *KeyPair, serverPub []byte) (net.Conn, string, error) {
 	_ = nc.SetDeadline(time.Now().Add(handshakeTimeout))
 	defer func() { _ = nc.SetDeadline(time.Time{}) }()
 
 	var serverHello pb.ServerHello
 	if err := readFramedLimit(nc, &serverHello, maxHandshakeFrame); err != nil {
-		return nil, fmt.Errorf("read server hello: %w", err)
+		return nil, "", fmt.Errorf("read server hello: %w", err)
 	}
 
 	if serverHello.Magic != "TSVC" {
-		return nil, fmt.Errorf("invalid magic: %s", serverHello.Magic)
+		return nil, "", fmt.Errorf("invalid magic: %s", serverHello.Magic)
 	}
 
 	if serverHello.Version != serviceVersion {
-		return nil, fmt.Errorf("unsupported version: %d", serverHello.Version)
+		return nil, "", fmt.Errorf("unsupported version: %d", serverHello.Version)
 	}
 
 	if !serverHello.AuthRequired {
 		if len(serverPub) > 0 {
-			return nil, errors.New("server does not use encryption but a server key is pinned")
+			return nil, "", errors.New("server does not use encryption but a server key is pinned")
 		}
-		return nc, nil
+		return nc, serverHello.AppVersion, nil
 	}
 
 	if kp == nil {
-		return nil, fmt.Errorf("server requires auth but no client keypair provided")
+		return nil, "", fmt.Errorf("server requires auth but no client keypair provided")
 	}
 
 	if len(serverPub) > 0 && !bytes.Equal(serverPub, serverHello.PublicKey) {
-		return nil, errors.New("server public key does not match the pinned key")
+		return nil, "", errors.New("server public key does not match the pinned key")
 	}
 
 	// Encapsulate shared secret using server public key
 	encKey, err := mlkem.NewEncapsulationKey768(serverHello.PublicKey)
 	if err != nil {
-		return nil, fmt.Errorf("invalid server public key: %w", err)
+		return nil, "", fmt.Errorf("invalid server public key: %w", err)
 	}
 
 	clientSecret, ciphertext := encKey.Encapsulate()
@@ -237,27 +239,27 @@ func clientHandshake(nc net.Conn, kp *KeyPair, serverPub []byte) (net.Conn, erro
 	}
 
 	if err := writeFramed(nc, clientHello); err != nil {
-		return nil, fmt.Errorf("write client hello: %w", err)
+		return nil, "", fmt.Errorf("write client hello: %w", err)
 	}
 
 	var auth pb.ServerAuth
 	if err := readFramedLimit(nc, &auth, maxHandshakeFrame); err != nil {
-		return nil, fmt.Errorf("read server auth (is the client key allowed?): %w", err)
+		return nil, "", fmt.Errorf("read server auth (is the client key allowed?): %w", err)
 	}
 
 	serverSecret, err := kp.privKey.Decapsulate(auth.Ciphertext)
 	if err != nil {
-		return nil, fmt.Errorf("decapsulate server auth: %w", err)
+		return nil, "", fmt.Errorf("decapsulate server auth: %w", err)
 	}
 
 	wrapped := newEncryptedConn(nc, newServiceEncLayer(joinSecrets(clientSecret, serverSecret), true))
 	if err := confirmKeys(wrapped, true); err != nil {
-		return nil, fmt.Errorf("write key confirmation: %w", err)
+		return nil, "", fmt.Errorf("write key confirmation: %w", err)
 	}
 
 	if err := confirmKeys(wrapped, false); err != nil {
-		return nil, fmt.Errorf("server key proof: %w", err)
+		return nil, "", fmt.Errorf("server key proof: %w", err)
 	}
 
-	return wrapped, nil
+	return wrapped, serverHello.AppVersion, nil
 }

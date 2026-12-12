@@ -108,89 +108,17 @@ func probeMain(path string, opts *probeOptions) error {
 // detectWhitelists fails unless only known whitelisted hosts are reachable
 func detectWhitelists(ctx context.Context, prober *probe.Prober) error {
 	slog.Info("checking whether we are under whitelists")
-	check := prober.CheckWhitelist(ctx)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-
-	switch {
-	case probe.AnyUp(check.Other):
-		return errors.New("not under whitelists: non-whitelisted hosts are reachable, use --force to probe anyway")
-	case !probe.AnyUp(check.Whitelisted):
-		return errors.New("no connectivity: whitelisted hosts are unreachable, use --force to probe anyway")
+	if err := prober.DetectWhitelists(ctx); err != nil {
+		return err
 	}
 
 	slog.Info("under whitelists, starting")
 	return nil
 }
 
-// probeTask identifies one URL of one service
-type probeTask struct {
-	service int // index into the services slice
-	url     int // index into the service's URLs
-}
-
-// probePending collects URL results until a whole service is done
-type probePending struct {
-	results   []probe.URLResult // results by URL index
-	remaining int               // URLs not finished yet
-}
-
 // runProbe probes every URL with a worker pool and reports services as they complete
 func runProbe(ctx context.Context, prober *probe.Prober, services []probe.Service, workers int, rep *probeReporter) {
-	pending := make([]probePending, len(services))
-	total := 0
-	for i, svc := range services {
-		pending[i] = probePending{results: make([]probe.URLResult, len(svc.URLs)), remaining: len(svc.URLs)}
-		total += len(svc.URLs)
-	}
-	workers = min(workers, total)
-
-	var mu sync.Mutex
-	tasks := make(chan probeTask)
-
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for t := range tasks {
-				res := prober.ProbeURL(ctx, services[t.service].URLs[t.url])
-				if ctx.Err() != nil {
-					continue
-				}
-
-				mu.Lock()
-				p := &pending[t.service]
-				p.results[t.url] = res
-				p.remaining--
-				done := p.remaining == 0
-				mu.Unlock()
-
-				if done {
-					rep.add(probe.ServiceResult{
-						Name:      services[t.service].Name,
-						Reachable: probe.AnyUp(p.results),
-						URLs:      p.results,
-					})
-				}
-			}
-		}()
-	}
-
-feed:
-	for s, svc := range services {
-		for u := range svc.URLs {
-			select {
-			case tasks <- probeTask{s, u}:
-			case <-ctx.Done():
-				break feed
-			}
-		}
-	}
-	close(tasks)
-	wg.Wait()
-
+	prober.Run(ctx, services, workers, rep.add)
 	rep.finish(ctx.Err() != nil)
 }
 

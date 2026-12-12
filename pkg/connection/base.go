@@ -19,11 +19,11 @@ func init() {
 		Key:         "quit_after_auth",
 		Kind:        flags.KindBool,
 		Default:     "false",
-		Description: "exit right after authorizing with the platform",
+		Description: "disconnect gracefully right after authorizing with the platform",
 	})
 }
 
-// QuitAfterAuth reports whether the process should exit right after platform authorization succeeds
+// QuitAfterAuth reports whether a client should disconnect right after platform authorization succeeds
 func QuitAfterAuth() bool {
 	return flags.Bool("quit_after_auth")
 }
@@ -33,6 +33,9 @@ var ErrReconnecting = errors.New("full reconnect is in progress")
 
 // ErrFatal marks a server authorization rejection that must not be retried
 var ErrFatal = errors.New("server rejected authorization")
+
+// ErrQuitAfterAuth marks a client that disconnected on purpose once the platform authorized it
+var ErrQuitAfterAuth = errors.New("disconnected after authorization, quit_after_auth is set")
 
 // ErrRetriesExhausted marks a reconnect loop giving up after its platform's configured retry limit
 var ErrRetriesExhausted = errors.New("maximum reconnect retries exhausted")
@@ -54,6 +57,12 @@ type Handler interface {
 	Disconnect() error                                                                  // Gracefully disconnects from the current remote server
 	Close() error                                                                       // Forcibly closes the current remove server connection
 	SetLogger(log *slog.Logger)                                                         // Changes the slog logger instance
+}
+
+// Kicker is implemented by server handlers that can end the sessions of a user
+type Kicker interface {
+	KickUser(uuid string) int  // Closes every session of a user and returns how many it closed
+	KickSession(id string) int // Closes the session with the given ID and returns how many it closed
 }
 
 // Retargetable is implemented by client handlers that adopt a new target on their next reconnect

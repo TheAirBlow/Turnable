@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/theairblow/turnable/pkg/config"
+	"github.com/theairblow/turnable/pkg/signal"
 )
 
 // routeControl is the route index of the stream that keeps the client's config current
@@ -42,7 +43,7 @@ func readFrame(r io.Reader, limit int) ([]byte, error) {
 }
 
 // serveControl sends the client its updated config now and whenever it changes, until the session ends
-func (D *Handler) serveControl(ctx context.Context, conn io.ReadWriteCloser, done <-chan struct{}, info *sessionInfo) {
+func (D *Handler) serveControl(ctx context.Context, conn io.ReadWriteCloser, s *signal.Session, info *sessionInfo) {
 	defer conn.Close()
 
 	known, err := readFrame(conn, 64)
@@ -61,6 +62,11 @@ func (D *Handler) serveControl(ctx context.Context, conn io.ReadWriteCloser, don
 	for {
 		update, err := D.serverConfig.BuildClientUpdate(D.serverID, D.provider, info.user.UUID, routeIDs)
 		if err != nil {
+			if _, rerr := D.recheck(info); rerr != nil {
+				D.logger().Info("closing session that lost its access", "user", info.user.UUID, "session", s.ID, "reason", rerr)
+				_ = s.Close()
+				return
+			}
 			D.logger().Debug("failed to build client config update", "user", info.user.UUID, "error", err)
 		} else if hash, err := update.Hash(); err == nil && hash != last {
 			body, err := json.Marshal(update)
@@ -74,7 +80,7 @@ func (D *Handler) serveControl(ctx context.Context, conn io.ReadWriteCloser, don
 		select {
 		case <-ctx.Done():
 			return
-		case <-done:
+		case <-s.Done():
 			return
 		case <-ticker.C:
 		}
