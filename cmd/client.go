@@ -17,19 +17,17 @@ import (
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/engine"
 	"github.com/theairblow/turnable/pkg/flags"
+	"github.com/theairblow/turnable/pkg/platform/vk"
 )
-
-// retriesUnset marks that -r/--retries was not passed, so the config's own fallback.retries applies
-const retriesUnset = -2
 
 // clientOptions holds CLI flags for the client subcommand
 type clientOptions struct {
 	config        string   // config URL, JSON file or file with a config URL
 	listenAddrs   []string // local listen addresses, one per route
 	server        string   // server to connect to, picked automatically when empty
-	platform      string   // platform spec (see config.ClientConfig.PlatformSpec), or "list" to print all of them
+	platform      string   // platform spec for config.ClientConfig.PlatformSpec, or list to print them all
 	forcePlatform bool     // never switch away from the picked platform once its retries run out
-	retries       int      // overrides every platform's fallback.retries, retriesUnset to leave it alone
+	retries       *int     // overrides every platform's fallback.retries, nil to leave it alone
 	noInteractive bool     // disable interactive prompts
 	verbose       bool     // enable debug logging
 }
@@ -37,30 +35,42 @@ type clientOptions struct {
 // newClientCommand creates the Client cobra command
 func newClientCommand() *cobra.Command {
 	opts := &clientOptions{}
+	var retries int
 
 	cmd := &cobra.Command{
 		Use:   "client [config]",
-		Short: "Run in client mode",
-		Long:  "Run in client mode. The config is a turnable:// URL, an http(s):// subscription URL (interactive mode only), a path to a .json file, or a path to a file holding a single-line URL. Defaults to config.json.",
+		Short: "Run as a client",
+		Long:  "Runs as a client. The config is a turnable:// URL, a subscription URL, a .json file or a file holding a URL, config.json by default. Subscription URLs need interactive mode.",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				opts.config = args[0]
+			}
+			if cmd.Flags().Changed("retries") {
+				opts.retries = &retries
 			}
 
 			return clientMain(opts)
 		},
 	}
 
-	cmd.Flags().StringArrayVarP(&opts.listenAddrs, "listen", "l", []string{"127.0.0.1:0"}, "local listen addresses, one per route")
-	cmd.Flags().StringVarP(&opts.server, "server", "s", "", "server to connect to")
-	cmd.Flags().StringVarP(&opts.platform, "platform", "p", "", "platform(s) to connect through, comma separated and tried in that order, \"@\" for the rest by priority, or \"list\" to print every available one")
-	cmd.Flags().BoolVar(&opts.forcePlatform, "force-platform", false, "never switch to another platform once this one runs out of retries")
-	cmd.Flags().IntVarP(&opts.retries, "retries", "r", retriesUnset, "override every platform's fallback.retries (-1 retries forever)")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "V", false, "enable verbose debug logging")
-	cmd.Flags().BoolVarP(&opts.noInteractive, "no-interactive", "i", false, "disable interactive mode")
+	cmd.Flags().StringArrayVarP(&opts.listenAddrs, "listen", "l", []string{"127.0.0.1:0"}, "local address for each route")
+	cmd.Flags().StringVarP(&opts.server, "server", "s", "", "server to connect to, list prints them all")
+	cmd.Flags().StringVarP(&opts.platform, "platform", "p", "", "platforms to try in order, comma separated. @ stands for the rest, list prints them all")
+	cmd.Flags().BoolVar(&opts.forcePlatform, "force-platform", false, "stay on this platform when its retries run out")
+	cmd.Flags().IntVarP(&retries, "retries", "r", 0, "override fallback.retries, -1 retries forever")
+	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "V", false, "log debug output")
+	cmd.Flags().BoolVarP(&opts.noInteractive, "no-interactive", "i", false, "disable prompts")
 
 	return cmd
+}
+
+// printServers lists every server a client config offers
+func printServers(cfg *config.ClientConfig) {
+	fmt.Println("Available servers:")
+	for _, id := range cfg.ServerIDs() {
+		fmt.Printf("  %s (%d platforms)\n", id, cfg.Servers[id].Platforms.Len())
+	}
 }
 
 // printPlatforms lists every server and platform entry a client config offers
@@ -104,6 +114,8 @@ func clientMain(opts *clientOptions) error {
 		return err
 	}
 
+	vk.StartBackgroundRefresh()
+
 	raw, err := readClientConfig(opts.config)
 	if err != nil {
 		return err
@@ -124,17 +136,17 @@ func clientMain(opts *clientOptions) error {
 		return fmt.Errorf("failed to validate connection URL: %w", err)
 	}
 
+	if opts.server == "list" {
+		printServers(cfg)
+		return nil
+	}
+
 	if opts.platform == "list" {
 		printPlatforms(cfg)
 		return nil
 	}
 
-	var retriesOverride *int
-	if opts.retries != retriesUnset {
-		retriesOverride = &opts.retries
-	}
-
-	target, nextTarget, err := cfg.Switcher(opts.server, opts.platform, opts.forcePlatform, retriesOverride)
+	target, nextTarget, err := cfg.Switcher(opts.server, opts.platform, opts.forcePlatform, opts.retries)
 	if err != nil {
 		return err
 	}

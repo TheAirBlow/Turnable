@@ -1,86 +1,67 @@
 # VKontakte &nbsp;·&nbsp; [🇷🇺 RU](VK_RU.md)
-The VKontakte platform module allows you to obtain authentication tokens through VK's video call system and make use of their TURN and SFU infrastructure. Follow this guide to set everything up securely without exposing your account to potential bans.
+The VKontakte platform module (for a no-account alternative see [VK Teams](VKTEAMS.md)) authenticates with one of your own VK accounts and uses VK's video call system to obtain TURN credentials for Turnable to tunnel through.
 
 ## Platform Specifications
 | Feature                         | Value             | Notes                                                            |
 |---------------------------------|-------------------|------------------------------------------------------------------|
 | **Max TURN connections per IP** | 10                | Limits concurrent peer connections from same IP address          |
-| **Relay bandwidth limit**       | 250 KB/s per peer | Outbound rate limit per peer connection in relay mode            |
-| **P2P bandwidth limit**         | Unlimited         | No rate limiting in P2P mode                                     |
-| **TURN security**               | Insecure          | Platform allows arbitrary connections to any IP via TURN         |
-| **Auth security**               | Insecure          | Platform allows multiple anonymous identities from same IP       |
+| **TURN bandwidth limit**        | 200 KB/s per peer | Outbound rate limit per peer connection in TURN mode             |
 | **Per-IP rate limiting**        | Yes               | TURN server limits are enforced per IP address, not account      |
 | **Shared TURN limits**          | No                | You can use 20 peers since VK provides 2 TURN servers by default |
 
-## Platform Entry Section
-A platform entry with `"platform": "vk.com"` keeps its VK options in a `vk` section:
+**Recommended:** pair this platform with the `srtp` cloak and 10-20 peers per session. Set the peer count with `turn.peers`. VK hands out two TURN servers with 10 connections per IP each, so 20 peers is the ceiling.
+
+## 1. Log in a VK account
+Turnable authorizes calls as your own VK accounts, not anonymously. Every client manages its own accounts, the server does not hold or hand out any. Add an account once with:
+
+```bash
+./turnable platform vk login
+```
+
+It opens `https://login.vk.ru/blank` in your browser and walks you through copying the `p` cookie out of DevTools:
+
+1. Make sure you are already logged into the VK account you want to add.
+2. Open DevTools (F12), go to the **Application** tab, open **Cookies** and select `login.vk.ru`.
+3. Find the cookie named `p` and copy its value.
+4. Paste it into the terminal when prompted and press Enter.
+
+Turnable stores the pasted `p` cookie as the account's session. Only paste this into Turnable's own prompt, never into a page or another program — it is your VK session.
+
+Once accepted, the account is saved locally and `turnable platform vk login` prints the account's name.
+
+## 2. Manage accounts
+```bash
+./turnable platform vk accounts    # list logged in accounts
+./turnable platform vk delete <id> # remove one
+./turnable platform vk refresh     # renew every account's session now, instead of waiting on the background job
+```
+
+Accounts are stored in `vk.json` inside the data directory (see [data_path](../REFERENCE.md#runtime-flags)). Nothing but that one cookie and a cached session are kept; no password ever passes through Turnable.
+
+Every long-running command (`server`, `client`, `service server`) keeps every logged in account's session alive in the background for as long as the process runs, renewing it about once a day. A one-shot command like `platform vk login` does not need this, since it only renews the account it just added.
+
+Accounts are tried in the order they were logged in. If one fails, Turnable moves on to the next. A failure that no retry can fix, such as a dead `p` cookie, marks the account as bad: it is skipped from then on and shown as `bad` in `accounts`. Temporary failures (network errors, captchas) only skip it for that attempt. `platform vk refresh` retries bad accounts and clears the mark if their cookie works again, and logging the account in again does the same.
+
+## 3. Platform entry
+Accounts live on each client, so a platform entry never names one. The module starts its own call with the account, so no call link or call ID is needed. A platform entry with `"platform": "vk"` keeps its VK options in a `vk` section:
 
 ```json
 "vk-turn": {
-  "platform": "vk.com",
+  "platform": "vk",
   "vk": {
-    "type": "turn",
-    "call_id": "123456789",
-    "username": "Zalupkin"
+    "type": "turn"
   }
 }
 ```
 
-| Field      | Type   | Required | Description                                                                                                  |
-|------------|--------|----------|--------------------------------------------------------------------------------------------------------------|
-| `type`     | string | Yes      | `turn` relays through the call's TURN servers and needs a `gateway` on the server. `sfu` is reserved and not implemented yet, connecting fails with an error |
-| `call_id`  | string | Yes      | Call ID, see below                                                                                           |
-| `username` | string | No       | Display name in the call, random when omitted. Can be overridden per user                                    |
-
-## 1. Obtain a call ID
-To minimize the chance of tracing the request back to your VK account, obtain a public call ID by [searching `"vk.com/call/join"` on Google](https://www.google.com/search?q=%22vk.com%2Fcall%2Fjoin%22):
-
-![Example](https://files.catbox.moe/ic6sf9.png)
-
-The call ID is the alphanumeric string that appears after `https://vk.com/call/join/` in the URL.
-
-## 2. Deal with captcha
-Turnable attempts to solve captchas automatically. However, if automatic solving doesn't work, you'll need to complete the captcha manually. Follow these steps:
-
-### 2.1. Obtain the tokens
-When automatic solving fails, you'll see a log message like this:
-```
-2026-04-22 16:09:19.748 [INFO] manual captcha solve required userscript=http://localhost:1984/captcha_manual.user.js guide=http://localhost:1984/ url=https://vk.com/call/join/... timeout=10m0s
-```
-
-#### Step 1: Install TamperMonkey
-Install the [TamperMonkey extension](https://addons.mozilla.org/en-US/firefox/addon/tampermonkey/). Firefox is recommended because it supports browser extensions even on mobile platforms, including Android. Make sure to grant TamperMonkey permission to run in Incognito mode.
-
-![Tampermonkey](https://files.catbox.moe/y5vlyg.png)
-
-#### Step 2: Install the userscript
-Copy the `userscript` URL from the log message and open it in your browser. You should see the installation dialog:
-
-![Installation](https://files.catbox.moe/pq98f9.png)
-
-Click the **Install** button to add the userscript to your browser.
-
-### 2.2. Complete the captcha
-Navigate to the `url` from the log message and complete the captcha manually. The userscript will:
-- Automatically click the **Join** button for you
-- Capture the necessary authentication tokens
-- Redirect you away from VK once complete
-
-You have 10 minutes to finish. Opening the call page with the userscript installed extends the remaining time to at least 5 minutes.
-
-Though, make sure that you do the following:
-- **Use Incognito mode** if you're already logged into VK, which is forced to prevent potential bans.
-- **Use Incognito mode on Android** if you have the VK app installed to prevent automatic app redirection.
-- **Enable Desktop Mode** in your browser to not get redirected to the mobile version of the website.
-
-## 3. PROFIT!
-The authentication tokens have been captured and you're ready to use the VK platform with Turnable.
+| Field     | Type   | Required | Description                                                                                                  |
+|-----------|--------|----------|----------------------------------------------------------------------------------------------------------------|
+| `type`    | string | Yes      | `turn` tunnels through the call's TURN servers and needs a server `gateway`. `sfu` is reserved and fails. |
 
 ## Runtime Flags
 See [Runtime Flags](../REFERENCE.md#runtime-flags) for how these are set, through `-f`/`--flag`, their environment variable, or live in service mode.
 
-| Flag                 | Type   | Description                                                                                                                                                                          |
-|----------------------|--------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `vk.manual_captcha`  | bool   | Skips automatic captcha solving and always asks for a manual solve.                                                                                                                  |
-| `vk.manual_managed`  | bool   | Listens for the manual captcha tokens on a random port instead of `1984`, logged as `port` and appended to the call link as `#port=XXXX` so the userscript uses it. Useful when an app manages several Turnable instances. |
-| `vk.proxy`           | string | Proxy URL for all VK HTTP traffic. TLS certificate verification is disabled while it is set.                                                                                         |
+| Flag               | Type   | Description                                                                                                                                                       |
+|--------------------|--------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `vk.proxy`         | string | Proxy URL for all VK HTTP traffic. TLS certificate verification is disabled while it is set.                                                                     |
+| `vk.managed_mode`  | bool   | Service mode only. Skips the interactive login prompt entirely and expects accounts to be pushed in over the service socket's `AddVkAccount` request, by whatever process manages auth for that deployment. `turnable platform vk login` refuses to run while this is set. |

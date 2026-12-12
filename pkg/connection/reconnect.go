@@ -54,7 +54,7 @@ func (s *EventStream) Publish(ev ConnectEvent) {
 	}
 }
 
-// Close closes the stream; safe to call more than once or concurrently
+// Close closes the stream, safe to call more than once
 func (s *EventStream) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -83,7 +83,7 @@ const ReconnectBackoffInit = 5 * time.Second
 // ReconnectBackoffMax is the maximum wait between platform-error reconnect attempts
 const ReconnectBackoffMax = 5 * time.Minute
 
-// reconnectImmediateWait is the fixed (non-growing) wait used for transient network errors
+// reconnectImmediateWait is the fixed wait after a transient network error
 const reconnectImmediateWait = 1 * time.Second
 
 // reconnectAction describes how a failed connection attempt should be retried
@@ -133,8 +133,7 @@ func isTransientNetworkError(err error) bool {
 	return false
 }
 
-// RunReconnectLoop retries connect until it succeeds, backing off or giving up by error class or
-// after maxRetries consecutive failures (-1 retries forever); ctx must outlive sessions, since connect may cancel the current one
+// RunReconnectLoop retries connect in the background until it succeeds or gives up
 func RunReconnectLoop(ctx context.Context, log *slog.Logger, reconnecting *atomic.Bool, events *EventStream, reason string, maxRetries int, connect func() error) {
 	if log == nil {
 		log = slog.Default()

@@ -1,3 +1,4 @@
+// Package version reports the build version.
 package version
 
 import (
@@ -8,6 +9,7 @@ import (
 // Version is the Turnable version value set at build time
 var Version string
 
+// modulePath is the module path used to read build info
 const modulePath = "github.com/theairblow/turnable"
 
 // String returns the injected version, else the module version or VCS revision from build info

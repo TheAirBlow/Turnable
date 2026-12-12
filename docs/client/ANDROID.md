@@ -106,7 +106,7 @@ If you're creating a WireGuard configuration manually, ensure these fields are s
 | Field             | Value              | Notes                                     |
 |-------------------|--------------------|-------------------------------------------|
 | Server            | `127.0.0.1:PORT`   | Use the PORT shown in the app, or from `-l` in manual setup |
-| MTU               | `1280`             | Recommended for tunneling though Turnable |
+| MTU               | `1280`             | Safe for every Turnable configuration. Run `./turnable config mtu` for the exact value |
 | Private Key       | [Your private key] | From your client config                   |
 | Server Public Key | [Server pub key]   | From your server config                   |
 | Network Address   | [Your network]     | From your server config                   |

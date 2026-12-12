@@ -12,6 +12,7 @@ import (
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/engine"
 	"github.com/theairblow/turnable/pkg/flags"
+	"github.com/theairblow/turnable/pkg/platform/vk"
 )
 
 // serverOptions holds CLI flags for the server subcommand
@@ -26,14 +27,14 @@ func newServerCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "server",
-		Short: "Run in server mode",
+		Short: "Run as a server",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return serverMain(opts)
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.configPath, "config", "c", "config.json", "server config JSON file path")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "V", false, "enable verbose debug logging")
+	cmd.Flags().StringVarP(&opts.configPath, "config", "c", "config.json", "server config path")
+	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "V", false, "log debug output")
 	return cmd
 }
 
@@ -46,6 +47,8 @@ func serverMain(opts *serverOptions) error {
 	if err := flags.Set("non_interactive", "true"); err != nil {
 		return err
 	}
+
+	vk.StartBackgroundRefresh()
 
 	configData, err := os.ReadFile(opts.configPath)
 	if err != nil {

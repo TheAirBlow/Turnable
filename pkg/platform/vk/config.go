@@ -1,12 +1,20 @@
 package vk
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"strings"
 
-	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
+	"github.com/theairblow/turnable/pkg/peer"
+	"github.com/theairblow/turnable/pkg/platform"
+	"github.com/theairblow/turnable/pkg/platform/turn"
+)
+
+// Limits of VK's TURN servers
+const (
+	turnPeersPerServer = 10         // allocations one IP may hold on a single TURN server
+	turnPeerBandwidth  = 200 * 1024 // outbound rate VK allows each allocation, in bytes/sec
 )
 
 // VK call modes
@@ -17,11 +25,10 @@ const (
 
 // Section represents the vk section of a platform entry
 type Section struct {
-	Type     string `json:"type"`                               // Call mode, turn or sfu
-	CallID   string `json:"call_id"`                            // Call's ID on the platform
-	Username string `json:"username,omitempty" override:"true"` // Display name in the call, random when empty
+	Type string `json:"type"` // Call mode, turn or sfu
 }
 
+// init registers the vk section
 func init() {
 	config.RegisterSection[Section]("vk")
 }
@@ -44,10 +51,6 @@ func (V *Handler) Configure(sections config.Sections) error {
 		return fmt.Errorf("vk: invalid type %q (must be turn or sfu)", section.Type)
 	}
 
-	if common.IsNullOrWhiteSpace(section.CallID) {
-		return errors.New("vk: call_id is required")
-	}
-
 	V.mu.Lock()
 	V.section = *section
 	V.mu.Unlock()
@@ -61,20 +64,33 @@ func (V *Handler) NeedsGateway() bool {
 	return V.section.Type == modeTURN
 }
 
-// Authorize authorizes with VK using the configured section
-func (V *Handler) Authorize() error {
+// Open authorizes with VK using the configured section and returns a session handing out TURN peers
+func (V *Handler) Open(ctx context.Context, req platform.OpenRequest) (platform.Session, error) {
 	V.mu.RLock()
 	section := V.section
 	V.mu.RUnlock()
 
 	if section.Type == modeSFU {
-		return errors.New("vk: sfu mode is not implemented yet")
+		return nil, errors.New("vk: sfu mode is not implemented yet")
+	}
+	if req.Gateway == "" {
+		return nil, errors.New("vk: turn mode needs the server's gateway")
+	}
+	if err := V.authorize(ctx); err != nil {
+		return nil, err
 	}
 
-	username := strings.TrimSpace(section.Username)
-	if username == "" {
-		username = common.GenerateUsername()
+	V.mu.RLock()
+	infos := append([]turn.Info(nil), V.turnInfos...)
+	V.mu.RUnlock()
+	if len(infos) == 0 {
+		return nil, errors.New("vk: call returned no turn servers")
 	}
 
-	return V.authorizeCall(section.CallID, username)
+	return turn.NewSession(infos, req.Gateway, req.Cloak, peer.Limits{Bandwidth: turnPeerBandwidth}, turnPeersPerServer, V.logger(), V.Close), nil
+}
+
+// PeerMTU returns the payload of a peer relayed through VK's TURN servers
+func (V *Handler) PeerMTU(linkMTU int) int {
+	return turn.PeerMTU(linkMTU, false, true)
 }

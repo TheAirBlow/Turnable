@@ -1,8 +1,4 @@
-// Package flags holds a process-wide, strongly typed set of runtime switches. Components
-// register the flags they read with Register, in an init() alongside the code that consumes
-// them, mirroring how pkg/config registers its sections. Values come from three places, lowest
-// priority first: the registered default, the flag's environment variable (LoadEnv), and an
-// explicit Set (the CLI's -f/--flag, or a service's live flag edit).
+// Package flags holds typed runtime switches set by default, environment or -f/--flag.
 package flags
 
 import (
@@ -23,7 +19,7 @@ const (
 	KindString             // raw string, taken verbatim
 )
 
-// String returns the kind's name, as used by `-f list`
+// String returns the kind's name, as shown by the flags command
 func (k Kind) String() string {
 	switch k {
 	case KindBool:
@@ -42,7 +38,7 @@ type Def struct {
 	Key         string // dotted key, e.g. "non_interactive" or "vk.manual_captcha"
 	Kind        Kind   // the value's strong type
 	Default     string // default value in its string form
-	Description string // one line shown by `-f list`
+	Description string // one line shown by the flags command
 }
 
 // EnvName returns the environment variable a flag's value may also come from
@@ -58,11 +54,11 @@ type entry struct {
 }
 
 var (
-	mu      sync.RWMutex
-	entries = map[string]*entry{}
+	mu      sync.RWMutex          // guards entries
+	entries = map[string]*entry{} // registered flags by key
 )
 
-// Register declares a flag and its default; panics on an empty or duplicate key
+// Register declares a flag, panicking on an empty or duplicate key
 func Register(def Def) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -139,8 +135,7 @@ func Set(key, raw string) error {
 	return nil
 }
 
-// Force sets a flag's value and locks it against further Set calls until Unlock, for a context
-// (such as service mode) that must pin a flag for the life of the process
+// Force sets a flag and locks it against Set until Unlock
 func Force(key, raw string) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -197,8 +192,7 @@ func parse(kind Kind, raw string) (string, error) {
 	}
 }
 
-// LoadEnv applies every registered flag's environment variable over its current value, skipping
-// unset variables; it returns one error per variable that fails to parse, having skipped it
+// LoadEnv applies flags set in the environment, returning an error for each unparsable one
 func LoadEnv() []error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -228,8 +222,7 @@ type Assignment struct {
 	Value string
 }
 
-// ParseAssignments splits a comma-separated -f/--flag value into assignments; a bare key with no
-// "=" is treated as "=1" (true)
+// ParseAssignments splits a -f/--flag value into assignments, a bare key meaning true
 func ParseAssignments(raw string) []Assignment {
 	var out []Assignment
 	for _, part := range strings.Split(raw, ",") {
@@ -249,7 +242,7 @@ func ParseAssignments(raw string) []Assignment {
 	return out
 }
 
-// Flag is a point-in-time snapshot of one registered flag, as listed by `-f list`
+// Flag is a snapshot of one registered flag
 type Flag struct {
 	Key         string
 	Kind        Kind

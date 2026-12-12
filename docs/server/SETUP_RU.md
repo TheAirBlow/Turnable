@@ -6,7 +6,7 @@
 - [Настройка на Windows](WINDOWS_RU.md)
 - [Настройка на Linux](LINUX_RU.md)
 
-### 1. Сгенерируй пару ключей
+### 1. Сгенерируй ключи
 ```bash
 ./turnable config keygen
 ```
@@ -18,20 +18,22 @@ pub_key=BWEx0ygunbFJFCrIN...
 ```
 
 ### 2. Создай конфиг сервера
-Создай файл `config.json`:
+Создай файл `config.json`. Интерактивный мастер делает то же самое и сам записывает файл:
+```bash
+./turnable config bootstrap
+```
 ```json
 {
   "servers": {
     "main": {
       "platforms": {
         "vk-turn": {
-          "platform": "vk.com",
+          "platform": "vk",
           "vk": {
-            "type": "turn",
-            "call_id": "123456789"
+            "type": "turn"
           },
           "turn": {
-            "peers": 5
+            "peers": 10
           },
           "public": true
         }
@@ -41,7 +43,7 @@ pub_key=BWEx0ygunbFJFCrIN...
       "listen_addr": "0.0.0.0:56000",
       "gateway": "203.0.113.45",
       "provider": "provider_main",
-      "proto": "dtls",
+      "cloak": "srtp",
       "public": true
     }
   },
@@ -66,6 +68,8 @@ pub_key=BWEx0ygunbFJFCrIN...
   }
 }
 ```
+
+Это рекомендуемая настройка: VK Teams или VK, маскировка `srtp` и 10-20 пиров на сессию. Используй VK Teams, если не хочешь аккаунт VK. Каждый из двух TURN серверов VK разрешает 10 соединений на IP, поэтому 20 пиров - потолок.
 
 Сгенерируй UUID на [uuidgenerator.net](https://www.uuidgenerator.net/).
 

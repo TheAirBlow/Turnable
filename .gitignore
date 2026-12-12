@@ -114,6 +114,7 @@ http-client.private.env.json
 # LLM slop
 extra/
 test.sh
+test.url
 
 # go stuff
 turnable

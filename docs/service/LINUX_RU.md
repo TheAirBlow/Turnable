@@ -37,7 +37,7 @@ sudo /opt/turnable/turnable service server -c /opt/turnable/service.json
 Доступные флаги:
 ```
 -c, --config string   путь к JSON файлу конфигурации (по умолчанию "service.json")
--p, --persist string  директория для сохранения конфигураций для автозагрузки
+-p, --persist         сохранять экземпляры в директорию данных и восстанавливать при запуске
 -V, --verbose         включить подробное логирование отладки
 ```
 
@@ -53,7 +53,7 @@ Type=simple
 User=nobody
 Group=nogroup
 WorkingDirectory=/opt/turnable
-ExecStart=/opt/turnable/turnable service server -c /opt/turnable/service.json -p /var/lib/turnable/instances
+ExecStart=/opt/turnable/turnable service server -c /opt/turnable/service.json -p
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal

@@ -1,13 +1,12 @@
+// Command turnable runs Turnable as a client, server or service.
 package main
 
 import (
-	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
-	_ "github.com/theairblow/turnable/pkg/common"
+	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/flags"
 	_ "github.com/theairblow/turnable/pkg/init"
 	"github.com/theairblow/turnable/pkg/version"
@@ -19,7 +18,7 @@ func main() {
 
 	root := &cobra.Command{
 		Use:           "turnable",
-		Short:         "VPN core for stealthy tunneling through TURN or via SFU",
+		Short:         "VPN core that tunnels traffic through TURN and SFU servers",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
@@ -29,7 +28,7 @@ func main() {
 	root.Version = version.String()
 	root.SetVersionTemplate("{{.Version}}\n")
 
-	root.PersistentFlags().StringArrayVarP(&flagAssignments, "flag", "f", nil, "set a runtime flag as key=value (comma separated for several); \"list\" prints every flag")
+	root.PersistentFlags().StringArrayVarP(&flagAssignments, "flag", "f", nil, "set runtime flags, as key=value,key2=value2")
 
 	root.AddCommand(newServerCommand())
 	root.AddCommand(newClientCommand())
@@ -38,6 +37,8 @@ func main() {
 	root.AddCommand(newCacheDNSCommand())
 	root.AddCommand(newUpdateCommand())
 	root.AddCommand(newProbeCommand())
+	root.AddCommand(newPlatformCommand())
+	root.AddCommand(newFlagsCommand())
 
 	if err := root.Execute(); err != nil {
 		slog.Error(err.Error())
@@ -45,18 +46,10 @@ func main() {
 	}
 }
 
-// applyFlagAssignments loads every registered flag's environment variable, then applies -f/--flag
-// on top of it; "-f list" prints every flag and exits instead
+// applyFlagAssignments loads flags from the environment, then applies -f/--flag on top
 func applyFlagAssignments(raw []string) error {
 	for _, errs := range flags.LoadEnv() {
 		slog.Warn(errs.Error())
-	}
-
-	for _, r := range raw {
-		if strings.TrimSpace(r) == "list" {
-			printFlags()
-			os.Exit(0)
-		}
 	}
 
 	for _, r := range raw {
@@ -67,18 +60,6 @@ func applyFlagAssignments(raw []string) error {
 		}
 	}
 
+	common.InitDataDir()
 	return nil
-}
-
-// printFlags prints every registered flag with its current value, type and default
-func printFlags() {
-	fmt.Println("Available flags:")
-	for _, f := range flags.List() {
-		state := ""
-		if f.Locked {
-			state = " (locked)"
-		}
-
-		fmt.Printf("  %s=%s  [%s, default %s]%s  %s\n", f.Key, f.Value, f.Kind, f.Default, state, f.Description)
-	}
 }

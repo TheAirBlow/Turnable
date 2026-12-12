@@ -6,14 +6,14 @@ Service mode provides a management layer for running multiple Turnable server or
 - [Linux Service Setup](LINUX.md)
 
 ## Key Features
-- Run multiple relay server or client instances from a single service
+- Run multiple server or client instances from a single service
 - Manage instances dynamically via a CLI client or programmatically
 - Optional encryption and authentication using ML-KEM-768
 - Automatic persistence and instance auto-restart
 - Structured logging with real-time streaming
 - Unix socket or TCP listeners
 
-1. Generate encryption keys (optional)
+## 1. Generate encryption keys (optional)
 For a secure setup with authentication, generate ML-KEM-768 keypairs:
 
 ```bash
@@ -29,7 +29,7 @@ pub_key=BWEx0ygunbFJFCrIN...
 The service will use these for encryption. Generate separate keypairs for the server and for each client that needs access.
 
 ## 2. Create service configuration
-Create a `service.json` file:
+`./turnable config bootstrap` can create this file interactively, including the keypairs. To write it by hand, create a `service.json` file:
 
 ```json
 {
@@ -44,7 +44,7 @@ Create a `service.json` file:
   "readonly_keys": [
     "panel_pub_key_base64"
   ],
-  "persist_dir": "/var/lib/turnable/instances"
+  "persist": true
 }
 ```
 
@@ -57,20 +57,20 @@ Create a `service.json` file:
 | `priv_key`     | No       | Server's private ML-KEM-768 key for decryption (base64)            |
 | `allowed_keys` | No       | Client public keys with full control (base64)                      |
 | `readonly_keys`| No       | Client public keys that may only read: list, get, stats, sessions  |
-| `persist_dir`  | No       | Directory to auto-load and persist providers and instance configs  |
+| `persist`      | No       | Save providers and instances to the data directory and restore them on start |
 
 > [!NOTE]
 > At least one of `unix_socket` or `listen_addr` must be set. If no keypair is provided, the service runs with no authentication and logs a warning, so anyone who can reach a listener has full control. With a keypair but no `allowed_keys`, any client holding a keypair can connect. Clients prove they own the private key of the public key they present, so a leaked public key alone is not enough.
 
 ## 3. Start the service
 ```bash
-./turnable service server -c service.json -p /var/lib/turnable/instances
+./turnable service server -c service.json -p
 ```
 
 Available flags:
 ```
 -c, --config string   service config JSON file path (default "service.json")
--p, --persist string  directory to persist instance configs for auto-restart
+-p, --persist         save instances to the data directory and restore them on start
 -V, --verbose         enable verbose debug logging
 ```
 
@@ -103,7 +103,7 @@ Pass the service's `pub_key` as `--server-key` so the client refuses to talk to 
 ## 5. Manage instances in the CLI
 Once connected to the service, you can use commands. Type `help` for a list of commands.
 
-Providers are always persisted. Instances created with `autostart` set to `true` (the optional last positional argument of `start-server` and `start-client`) are started again on service start, and a failed start or an unexpected stop is retried with a growing delay of 2 to 60 seconds. Instances without `autostart` come back stopped.
+State is stored in the `service` folder of the data directory, the same one the DNS cache uses. On startup it is set to the first writable of `~/.config/turnable` (only if `~/.config` exists), `~/.turnable` and `./.turnable`, and is changed with `-f data_path=/var/lib/turnable`. If none is writable, a warning is printed and persistence does not work. Providers are always persisted. Instances created with `autostart` set to `true` (the optional last positional argument of `start-server` and `start-client`) are started again on service start, and a failed start or an unexpected stop is retried with a growing delay of 2 to 60 seconds. Instances without `autostart` come back stopped.
 
 | Command | What it does |
 |---|---|
@@ -113,7 +113,7 @@ Providers are always persisted. Instances created with `autostart` set to `true`
 | `start-server` / `start-client` options | `--server=<id>` names the server in user access rules (`start-server`, default `main`) or picks the server to connect to (`start-client`). `--platform=<id1,id2,@,...>` is a client's platform spec: a comma separated list tried in that order, "@" for the rest by priority (see [client configuration](../client/CONFIG.md#choosing-a-server-and-platform)). `--force-platform` keeps a client on the first platform forever instead of moving on once it runs out of retries, and `--retries=<n>` overrides every platform's `fallback.retries` for that client |
 | `update-instance <id> [name=] [autostart=] [config=] [listen=]` | Changes an instance, a new `config` or `listen` restarts it |
 | `update-provider <uuid> [name=] [config=]` | Renames a provider or reloads it with a new config of the same type |
-| `add-route` / `update-route` | Adds or replaces a route: `<provider> <id> <address:port> [socket] [transport] [name] [port_hint] [public]` |
+| `add-route` / `update-route` | Adds or replaces a route: `<provider> <id> <address:port> [socket] [name] [port_hint] [public]` |
 | `add-user` / `update-user` | Adds or replaces a user: `<provider> <uuid> [allowed_routes] [disallowed_routes] [server.<id>.allowed=<list>] [server.<id>.disallowed=<list>]` |
 | `flags` | Lists every runtime flag with its type, value, default and description (see [Runtime Flags](../REFERENCE.md#runtime-flags)) |
 | `set-flag <key> <value>` | Sets a runtime flag live, fails if the flag is locked (the service always locks `non_interactive` to `true`) |
@@ -132,12 +132,12 @@ Server instances count traffic per user and keep track of live sessions, so a pa
 
 Tunnel open and close events are pushed to every connected client as `SessionEvent` (`EventSession` in the Go client). Deleting a user from a provider also closes their live tunnels. Traffic is counted from the server's point of view: up is what clients sent into the tunnel, down is what came back.
 
-Usage not yet collected is saved to the persist directory every 30 seconds and when the service stops, so a restart keeps it. A hard crash can lose up to 30 seconds.
+Usage not yet collected is saved to the data directory every 30 seconds and when the service stops, so a restart keeps it. A hard crash can lose up to 30 seconds.
 
 Embedding the server directly? `engine.TurnableServer` has the same data as methods: `Stats`, `Users`, `User`, `CollectUsage`, `Sessions`, `KickUser`, `KickSession` and `Subscribe`.
 
 ## 7. Custom service clients
-For integration with your own tools, you can implement a custom client. See [service.proto](/pkg/service/proto/service.proto), [conn.go](/pkg/service/conn.go) for the handshake and [encryption.go](/pkg/service/encryption.go) for the protocol and encryption specification.
+For integration with your own tools, you can implement a custom client. See [service.proto](/pkg/service/proto/service.proto), [conn.go](/pkg/service/conn.go) for the handshake and [encryption.go](/pkg/service/encryption.go) for the protocol and encryption specification. One such tool is `AddVkAccount`, which [the VK platform guide](../platforms/VK.md) documents under `vk.managed_mode`: it lets a custom client push a VK account's session cookie into a running service instead of the interactive login.
 
 ## Detailed Configuration
 For detailed information about server and client configurations, see:

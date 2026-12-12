@@ -340,7 +340,7 @@ func (c *Client) stopInstance(instanceID string, keep bool) error {
 	return fmt.Errorf("unexpected response type")
 }
 
-// RestartInstance restarts an instance from its stored config, which also revives stopped and failed ones
+// RestartInstance restarts an instance from its stored config, even a stopped or failed one
 func (c *Client) RestartInstance(instanceID string) error {
 	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_RestartInstance{
 		RestartInstance: &pb.RestartInstanceRequest{InstanceId: instanceID},
@@ -359,7 +359,7 @@ func (c *Client) RestartInstance(instanceID string) error {
 	return fmt.Errorf("unexpected response type")
 }
 
-// UpdateInstance changes an instance, nil fields are left alone and a changed config or listen address list restarts it
+// UpdateInstance changes the set fields of an instance, restarting it when needed
 func (c *Client) UpdateInstance(req *pb.UpdateInstanceRequest) error {
 	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_UpdateInstance{UpdateInstance: req}})
 	if err != nil {
@@ -376,7 +376,7 @@ func (c *Client) UpdateInstance(req *pb.UpdateInstanceRequest) error {
 	return fmt.Errorf("unexpected response type")
 }
 
-// ListInstances requests the list of all instances (config is not included)
+// ListInstances lists every instance without its config
 func (c *Client) ListInstances() ([]*pb.InstanceInfo, error) {
 	req := &pb.Request{
 		Payload: &pb.Request_ListInstances{
@@ -789,7 +789,7 @@ func (c *Client) ListProviderUsers(providerUUID string) ([]*pb.UserInfo, error) 
 	return nil, fmt.Errorf("unexpected response type")
 }
 
-// GetStats fetches a server instance's stats; collect also returns per-user usage since the last collect and resets the counters
+// GetStats fetches a server instance's stats, with per-user usage when collect is set
 func (c *Client) GetStats(instanceID string, collect bool) (*pb.GetStatsResponse, error) {
 	return c.getStats(&pb.GetStatsRequest{InstanceId: instanceID, Collect: collect})
 }
@@ -811,8 +811,7 @@ func (c *Client) getStats(sr *pb.GetStatsRequest) (*pb.GetStatsResponse, error) 
 	return nil, fmt.Errorf("unexpected response type")
 }
 
-// CollectStats fetches stats like GetStats with collect set, but keeps returning the same usage until it is confirmed.
-// ack is the CollectToken of the last batch the caller processed, or 0 when there is none.
+// CollectStats fetches usage that keeps coming back until ack confirms it
 func (c *Client) CollectStats(instanceID string, ack uint64) (*pb.GetStatsResponse, error) {
 	return c.getStats(&pb.GetStatsRequest{InstanceId: instanceID, Collect: true, AckToken: &ack})
 }
@@ -883,7 +882,7 @@ func (c *Client) ListFlags() ([]*pb.FlagInfo, error) {
 	return nil, fmt.Errorf("unexpected response type")
 }
 
-// SetFlag sets a runtime flag's value live; it fails if the flag is locked or unknown
+// SetFlag changes a runtime flag live
 func (c *Client) SetFlag(key, value string) error {
 	req := &pb.Request{Payload: &pb.Request_SetFlag{SetFlag: &pb.SetFlagRequest{Key: key, Value: value}}}
 	resp, err := c.sendRequest(req)
@@ -899,4 +898,23 @@ func (c *Client) SetFlag(key, value string) error {
 	}
 
 	return fmt.Errorf("unexpected response type")
+}
+
+// AddVkAccount pushes a VK account's persistent session cookie into the service, used by
+// vk.managed_mode setups where an external process manages auth instead of the local login server
+func (c *Client) AddVkAccount(cookie string) (*pb.AddVkAccountResponse, error) {
+	req := &pb.Request{Payload: &pb.Request_AddVkAccount{AddVkAccount: &pb.AddVkAccountRequest{Cookie: cookie}}}
+	resp, err := c.sendRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	if av := resp.GetAddVkAccount(); av != nil {
+		if av.Error != "" {
+			return nil, fmt.Errorf("add vk account: %s", av.Error)
+		}
+		return av, nil
+	}
+
+	return nil, fmt.Errorf("unexpected response type")
 }

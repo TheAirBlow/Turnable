@@ -11,21 +11,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/theairblow/turnable/pkg/common"
-	"github.com/theairblow/turnable/pkg/flags"
-	"github.com/theairblow/turnable/pkg/protocol"
+	"github.com/theairblow/turnable/pkg/platform/turn"
+	http "github.com/useflyent/fhttp"
+	"github.com/useflyent/fhttp/cookiejar"
 )
 
-// vkAPIError stores VK API error metadata, including captcha details
-type vkAPIError struct {
-	Code           int    // VK error code
-	Message        string // error message
-	CaptchaSID     string // captcha session ID, set when a captcha is required
-	CaptchaTS      string // captcha timestamp
-	CaptchaAttempt string // captcha attempt counter
-	SessionToken   string // captcha session token
-	AdFP           string // ad fingerprint for the captcha
-	RedirectURI    string // captcha page URL
-}
+// vkAuthFailedCode is the VK API error code for a rejected user authorization
+const vkAuthFailedCode = 5
+
+// cookieRefreshInterval is how stale an account's cookie chain may get before it is renewed
+const cookieRefreshInterval = 24 * time.Hour
 
 // vkCallsError stores an error returned by the VK calls backend
 type vkCallsError struct {
@@ -41,8 +36,9 @@ func (e *vkCallsError) Error() string {
 // checkVKCallsError inspects a VK calls-API JSON response for an error envelope
 func checkVKCallsError(resp map[string]any) error {
 	if errMap, ok := resp["error"].(map[string]any); ok {
-		apiErr := parseVKAPIError(errMap)
-		return &vkCallsError{Code: apiErr.Code, Message: apiErr.Message}
+		code, _ := errMap["error_code"].(float64)
+		message, _ := errMap["error_msg"].(string)
+		return &vkCallsError{Code: int(code), Message: message}
 	}
 	if code, ok := resp["error_code"].(float64); ok {
 		message, _ := resp["error_msg"].(string)
@@ -51,16 +47,18 @@ func checkVKCallsError(resp map[string]any) error {
 	return nil
 }
 
-// vkCallsSessionData stores the anonymous VK calls login payload
+// vkCallsSessionData stores the VK calls login payload
 type vkCallsSessionData struct {
 	Version       int    `json:"version"`                  // Session data format version
 	DeviceID      string `json:"device_id,omitempty"`      // Device ID
 	ClientVersion string `json:"client_version,omitempty"` // Client version
 	ClientType    string `json:"client_type,omitempty"`    // Client type
+	AuthToken     string `json:"auth_token,omitempty"`     // Call token, authenticates the session to the account
 }
 
 // vkStartedConversationInfo stores the conversation bootstrap payload returned by VK
 type vkStartedConversationInfo struct {
+	CallID     string   `json:"-"`        // Call ID used in the VK messages API
 	Endpoint   string   `json:"endpoint"` // Signaling endpoint
 	TurnServer struct { // TURN server credentials
 		Urls     []string `json:"urls"`     // TURN server URLs
@@ -69,67 +67,110 @@ type vkStartedConversationInfo struct {
 	} `json:"turnServer"`
 }
 
-// authorizeCall authorizes with VK and joins the call
-func (V *Handler) authorizeCall(callID string, username string) error {
-	if strings.TrimSpace(callID) == "" {
-		return errors.New("call ID is required")
-	}
-	if strings.TrimSpace(username) == "" {
-		return errors.New("username is required")
-	}
+// errDeadAccount marks failures no retry can fix, such as a dead "p" cookie
+var errDeadAccount = errors.New("account is unusable")
 
-	normalizedCallID := strings.TrimSpace(callID)
-	normalizedCallID = strings.TrimSuffix(normalizedCallID, "/")
-	if idx := strings.LastIndex(normalizedCallID, "/call/join/"); idx >= 0 {
-		normalizedCallID = normalizedCallID[idx+len("/call/join/"):]
-	} else if idx := strings.LastIndex(normalizedCallID, "join/"); idx >= 0 {
-		normalizedCallID = normalizedCallID[idx+len("join/"):]
-	}
+// authorizeTimeout limits authorizing the call with a single account
+const authorizeTimeout = 3 * time.Minute
 
+// authorize tries the logged in accounts in order and stores the first successful call session on the handler.
+// An account that fails for good is marked bad and skipped from then on, any other failure just moves on to the next one.
+func (V *Handler) authorize(ctx context.Context) error {
 	V.ensureInit()
 
-	V.mu.Lock()
-	V.callID = normalizedCallID
-	V.joinURL = "https://vk.ru/call/join/" + normalizedCallID
-	V.username = strings.TrimSpace(username)
-	V.mu.Unlock()
+	accounts, err := ListAccounts()
+	if err != nil {
+		return err
+	}
 
-	return V.authorize()
+	var usable []Account
+	for _, acct := range accounts {
+		if acct.Bad == "" {
+			usable = append(usable, acct)
+		}
+	}
+	if len(usable) == 0 {
+		if len(accounts) > 0 {
+			return fmt.Errorf("vk: all %d logged in accounts are marked bad, see 'turnable platform vk accounts' and 'turnable platform vk login'", len(accounts))
+		}
+		return errors.New("vk: no accounts logged in, see 'turnable platform vk login'")
+	}
+
+	var errs []error
+	for _, acct := range usable {
+		attemptCtx, cancel := context.WithTimeout(ctx, authorizeTimeout)
+		err := V.authorizeWith(attemptCtx, acct)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		if errors.Is(err, errDeadAccount) {
+			if markErr := MarkAccountBad(acct.ID, err.Error()); markErr != nil {
+				V.logger().Warn("vk failed to mark account bad", "account", acct.ID, "error", markErr)
+			}
+			V.logger().Warn("vk account marked bad, trying the next one", "account", acct.ID, "error", err)
+		} else {
+			V.logger().Warn("vk account failed, trying the next one", "account", acct.ID, "error", err)
+		}
+		errs = append(errs, fmt.Errorf("account %s: %w", acct.ID, err))
+	}
+	return errors.Join(errs...)
 }
 
-// authorize runs the anonymous auth flow and joins the call
-func (V *Handler) authorize() error {
-	V.mu.RLock()
-	callID := V.callID
-	joinURL := V.joinURL
-	name := V.username
-	V.mu.RUnlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-
-	messagesToken, anonymToken, err := V.authorizeAnonymous(ctx, joinURL, name)
-	if err != nil {
-		V.logger().Warn("vk authorize anonymous flow failed", "error", err)
-		return err
+// authorizeWith refreshes the account if needed, obtains the call tokens, and starts a new call
+func (V *Handler) authorizeWith(ctx context.Context, acct Account) error {
+	refresh := func() error {
+		if err := V.refreshAccount(ctx, &acct); err != nil {
+			return fmt.Errorf("vk: refresh account %s: %w", acct.ID, err)
+		}
+		if err := UpsertAccount(acct); err != nil {
+			V.logger().Warn("vk failed to persist refreshed account", "account", acct.ID, "error", err)
+		}
+		return nil
 	}
 
-	sessionKey, err := V.callsLogin(ctx)
-	if err != nil {
-		V.logger().Warn("vk calls login failed", "error", err)
-		return err
+	refreshed := acct.Stale(cookieRefreshInterval)
+	if refreshed {
+		if err := refresh(); err != nil {
+			return err
+		}
 	}
 
-	info, err := V.joinConversation(ctx, callID, anonymToken, sessionKey)
+	accessToken, _, err := V.webToken(ctx, acct)
+	if errors.Is(err, errDeadAccount) && !refreshed {
+		// the cached remixsid may have lapsed while the "p" cookie is still good
+		if err = refresh(); err != nil {
+			return err
+		}
+		accessToken, _, err = V.webToken(ctx, acct)
+	}
 	if err != nil {
-		V.logger().Warn("vk join conversation failed", "error", err)
-		return err
+		return fmt.Errorf("vk: access token: %w", err)
+	}
+
+	callToken, err := V.callToken(ctx, accessToken)
+	if err != nil {
+		return fmt.Errorf("vk: call token: %w", classifyAccountError(err))
+	}
+
+	sessionKey, err := V.sessionLogin(ctx, callToken)
+	if err != nil {
+		return fmt.Errorf("vk: session login: %w", classifyAccountError(err))
+	}
+
+	info, err := V.startConversation(ctx, sessionKey)
+	if err != nil {
+		return fmt.Errorf("vk: start conversation: %w", classifyAccountError(err))
 	}
 
 	turnAddrs := normalizeTurnAddresses(info.TurnServer.Urls)
-	turnInfos := make([]protocol.TURNInfo, len(turnAddrs))
+	turnInfos := make([]turn.Info, len(turnAddrs))
 	for i, addr := range turnAddrs {
-		turnInfos[i] = protocol.TURNInfo{
+		turnInfos[i] = turn.Info{
 			Address:  addr,
 			Username: info.TurnServer.Username,
 			Password: info.TurnServer.Password,
@@ -137,146 +178,120 @@ func (V *Handler) authorize() error {
 	}
 
 	V.mu.Lock()
-	V.messagesAccessToken = messagesToken
-	V.anonymToken = anonymToken
+	V.callID = info.CallID
+	V.messagesAccessToken = accessToken
 	V.sessionKey = sessionKey
 	V.endpoint = info.Endpoint
 	V.turnInfos = turnInfos
 	V.mu.Unlock()
 
-	V.logger().Info("vk authorize completed", "turn_servers", strings.Join(turnAddrs, ","))
+	V.logger().Info("vk account authorized", "account", acct.ID)
 	return nil
 }
 
-// authorizeAnonymous performs the full VK anonymous auth flow, returning the messages token and call token
-func (V *Handler) authorizeAnonymous(ctx context.Context, joinURL, username string) (string, string, error) {
-	if flags.Bool("vk.manual_captcha") {
-		V.logger().Info("vk captcha manual solve forced")
-		return V.solveManualCaptcha(ctx, joinURL)
+// classifyAccountError marks VK's "user authorization failed" API error as the account's own, permanent fault
+func classifyAccountError(err error) error {
+	var callsErr *vkCallsError
+	if errors.As(err, &callsErr) && callsErr.Code == vkAuthFailedCode {
+		return fmt.Errorf("%w: %w", errDeadAccount, err)
 	}
-
-	V.logger().Debug("vk authorize anonymous started")
-
-	var (
-		messagesToken string
-		form          *common.Values
-	)
-
-	// One more request than solves, so the answer to the last solve is still submitted
-	for attempt := 0; attempt <= vkCaptchaRetries; attempt++ {
-		if messagesToken == "" {
-			token, err := V.fetchMessagesToken(ctx)
-			if err != nil {
-				return "", "", err
-			}
-
-			messagesToken = token
-			form = common.NewValues(
-				"vk_join_link", joinURL,
-				"name", username,
-				"access_token", messagesToken,
-			)
-		}
-
-		resp, err := V.postVKForm(ctx, vkAPIEndpoint+"/calls.getAnonymousToken?v=5.274&client_id="+vkClientID, form, map[string]string{
-			"Origin":  "https://vk.ru",
-			"Referer": "https://vk.ru/",
-		})
-		if err != nil {
-			return "", "", err
-		}
-
-		if errMap, ok := resp["error"].(map[string]any); ok {
-			apiErr := parseVKAPIError(errMap)
-			if apiErr.Code != 14 {
-				return "", "", fmt.Errorf("vk api error %d: %s", apiErr.Code, apiErr.Message)
-			}
-			if attempt == vkCaptchaRetries {
-				V.logger().Info("vk captcha still required after the last auto solve")
-				break
-			}
-
-			V.logger().Info("vk captcha challenge received", "request_attempt", attempt+1, "max_attempts", vkCaptchaRetries)
-
-			solveStartedAt := time.Now()
-			successToken, solveErr := V.solveCaptcha(ctx, apiErr)
-
-			if solveErr != nil {
-				V.logger().Warn("vk captcha solve failed", "request_attempt", attempt+1, "duration_ms", time.Since(solveStartedAt).Milliseconds(), "error", solveErr)
-				if errors.Is(solveErr, errCaptchaRateLimit) {
-					V.logger().Info("vk captcha rate limited, retrying", "delay", 60*time.Second)
-					select {
-					case <-ctx.Done():
-						return "", "", ctx.Err()
-					case <-time.After(60 * time.Second):
-					}
-				}
-
-				messagesToken = ""
-				if attempt+1 == vkCaptchaRetries {
-					break
-				}
-				continue
-			}
-
-			V.logger().Info("vk captcha solved", "duration_ms", time.Since(solveStartedAt).Milliseconds(), "request_attempt", attempt+1)
-			form.Set("captcha_key", "")
-			form.Set("captcha_sid", apiErr.CaptchaSID)
-			form.Set("is_sound_captcha", "0")
-			form.Set("success_token", successToken)
-			form.Set("captcha_ts", apiErr.CaptchaTS)
-			form.Set("captcha_attempt", common.FirstNonEmpty(apiErr.CaptchaAttempt, "1"))
-			continue
-		}
-
-		token, ok := common.NestedString(resp, "response", "token")
-		if !ok || token == "" {
-			return "", "", errors.New("field response.token is missing")
-		}
-
-		V.logger().Debug("vk authorize anonymous call token acquired")
-		return messagesToken, token, nil
-	}
-
-	V.logger().Info("all auto captcha attempts exhausted, falling back to manual solve")
-	return V.solveManualCaptcha(ctx, joinURL)
+	return err
 }
 
-// fetchMessagesToken requests a new anonymous messages token
-func (V *Handler) fetchMessagesToken(ctx context.Context) (string, error) {
-	resp, err := V.postVKForm(ctx, vkLoginEndpoint+"/?act=get_anonym_token", common.NewValues(
-		"client_id", vkClientID,
-		"token_type", "messages",
-		"client_secret", vkClientSecret,
+// refreshAccount renews an account's remixsid cookie from its persistent "p" cookie
+func (V *Handler) refreshAccount(ctx context.Context, acct *Account) error {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return err
+	}
+
+	loginURL, _ := url.Parse(vkLoginEndpoint)
+	jar.SetCookies(loginURL, []*http.Cookie{{Name: "p", Value: acct.Cookie, Domain: "login.vk.ru"}})
+
+	client := &http.Client{Transport: V.httpClient.Transport, Jar: jar, Timeout: 30 * time.Second}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, vkLoginEndpoint+"/?ip_h=&lrt=&role=fast_return&to=L2ZlZWQ", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", V.browserProfile().UserAgent)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+
+	vkURL, _ := url.Parse("https://vk.ru/")
+	remixsid := ""
+	for _, c := range jar.Cookies(vkURL) {
+		if c.Name == "remixsid" {
+			remixsid = c.Value
+		}
+	}
+	if remixsid == "" {
+		return fmt.Errorf("%w: cookie did not renew a session, it may have expired", errDeadAccount)
+	}
+
+	acct.RemixSID = remixsid
+	acct.LastRefresh = time.Now().Unix()
+	acct.Bad = ""
+	return nil
+}
+
+// webToken exchanges an account's cookies for a short-lived VK API access token and its user ID
+func (V *Handler) webToken(ctx context.Context, acct Account) (string, string, error) {
+	cookie := "p=" + acct.Cookie + "; remixsid=" + acct.RemixSID
+
+	resp, err := V.postVKForm(ctx, vkLoginEndpoint+"/?act=web_token", common.NewValues(
 		"version", "1",
 		"app_id", vkClientID,
-	), nil)
+	), map[string]string{"Cookie": cookie})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	token, ok := common.NestedString(resp, "data", "access_token")
 	if !ok || token == "" {
-		return "", errors.New("field data.access_token is missing")
+		return "", "", fmt.Errorf("%w: field data.access_token is missing, the account's cookies likely expired", errDeadAccount)
+	}
+	userID, _ := common.NestedString(resp, "data", "user_id")
+	return token, userID, nil
+}
+
+// callToken exchanges a VK API access token for a VK calls auth token
+func (V *Handler) callToken(ctx context.Context, accessToken string) (string, error) {
+	resp, err := V.postVKForm(ctx, vkAPIEndpoint+"/messages.getCallToken?v="+vkAPIVersion+"&client_id="+vkClientID, common.NewValues(
+		"env", "production",
+		"access_token", accessToken,
+	), nil)
+	if err != nil {
+		return "", err
+	}
+	if err := checkVKCallsError(resp); err != nil {
+		return "", err
 	}
 
-	V.logger().Debug("vk anonymous messages token acquired")
+	token, ok := common.NestedString(resp, "response", "token")
+	if !ok || token == "" {
+		return "", errors.New("field response.token is missing")
+	}
 	return token, nil
 }
 
-// callsLogin creates an anonymous calls session in the VK calls backend
-func (V *Handler) callsLogin(ctx context.Context) (string, error) {
+// sessionLogin creates an authenticated VK calls session from a call token
+func (V *Handler) sessionLogin(ctx context.Context, callToken string) (string, error) {
 	sessionData := vkCallsSessionData{
-		Version:       2,
+		Version:       3,
 		DeviceID:      uuid.NewString(),
 		ClientVersion: vkCallsClientVer,
 		ClientType:    "SDK_JS",
+		AuthToken:     callToken,
 	}
 	sessionDataJSON, err := json.Marshal(sessionData)
 	if err != nil {
 		return "", err
 	}
-	V.logger().Debug("vk calls login request prepared", "session_data_bytes", len(sessionDataJSON))
 
 	resp, err := V.postVKForm(ctx, vkCallsEndpoint, common.NewValues(
 		"method", "auth.anonymLogin",
@@ -296,23 +311,36 @@ func (V *Handler) callsLogin(ctx context.Context) (string, error) {
 
 	sessionKey, ok := resp["session_key"].(string)
 	if !ok || sessionKey == "" {
-		return "", fmt.Errorf("unexpected anonym login response: %v", resp)
+		return "", fmt.Errorf("unexpected session login response: %v", resp)
 	}
-	V.logger().Debug("vk calls login completed")
 	return sessionKey, nil
 }
 
-// joinConversation joins the target call and returns the signaling bootstrap payload
-func (V *Handler) joinConversation(ctx context.Context, callID, anonymToken, sessionKey string) (vkStartedConversationInfo, error) {
+// startConversation creates a new call with a join link and returns the signaling bootstrap payload
+func (V *Handler) startConversation(ctx context.Context, sessionKey string) (vkStartedConversationInfo, error) {
+	conversationID := uuid.NewString()
+	payload, err := json.Marshal(map[string]any{
+		"is_video":          false,
+		"with_join_link":    true,
+		"join_by_link":      true,
+		"community_user_id": 0,
+		"caller_app_id":     json.Number(vkClientID),
+	})
+	if err != nil {
+		return vkStartedConversationInfo{}, err
+	}
+
 	resp, err := V.postVKForm(ctx, vkCallsEndpoint, common.NewValues(
-		"method", "vchat.joinConversationByLink",
+		"method", "vchat.startConversation",
 		"format", "JSON",
 		"application_key", vkCallsAppKey,
-		"joinLink", callID,
+		"conversationId", conversationID,
 		"isVideo", "false",
 		"protocolVersion", "5",
-		"capabilities", "2F7F",
-		"anonymToken", anonymToken,
+		"createJoinLink", "true",
+		"payload", string(payload),
+		"onlyAdminCanShareMovie", "false",
+		"externalIds", "",
 		"session_key", sessionKey,
 	), map[string]string{
 		"Origin":  "https://vk.ru",
@@ -325,12 +353,7 @@ func (V *Handler) joinConversation(ctx context.Context, callID, anonymToken, ses
 		return vkStartedConversationInfo{}, err
 	}
 
-	info, err := parseStartedConversation(resp)
-	if err == nil {
-		V.logger().Debug("vk join conversation completed", "turn_urls_count", len(info.TurnServer.Urls))
-	}
-
-	return info, err
+	return parseStartedConversation(resp)
 }
 
 // parseStartedConversation parses the VK conversation bootstrap payload
@@ -342,6 +365,10 @@ func parseStartedConversation(raw map[string]any) (vkStartedConversationInfo, er
 
 	var out vkStartedConversationInfo
 	out.Endpoint = common.StringifyAny(payload["endpoint"])
+	out.CallID = joinLinkID(common.FirstNonEmpty(
+		common.StringifyAny(payload["join_link"]),
+		common.StringifyAny(payload["joinLink"]),
+	))
 
 	turnRaw, ok := payload["turn_server"].(map[string]any)
 	if !ok {
@@ -358,6 +385,15 @@ func parseStartedConversation(raw map[string]any) (vkStartedConversationInfo, er
 	}
 
 	return out, nil
+}
+
+// joinLinkID extracts the call ID from a join link, or returns it unchanged when it is one already
+func joinLinkID(link string) string {
+	link = strings.TrimSuffix(strings.TrimSpace(link), "/")
+	if idx := strings.LastIndex(link, "join/"); idx >= 0 {
+		return link[idx+len("join/"):]
+	}
+	return link
 }
 
 // normalizeTurnAddresses trims and deduplicates TURN addresses from VK payloads
@@ -386,31 +422,4 @@ func normalizeTurnAddresses(urls []string) []string {
 		out = append(out, addr)
 	}
 	return out
-}
-
-// parseVKAPIError converts a generic VK error payload into a typed error struct
-func parseVKAPIError(errMap map[string]any) vkAPIError {
-	code, _ := errMap["error_code"].(float64)
-	message, _ := errMap["error_msg"].(string)
-	redirectURI, _ := errMap["redirect_uri"].(string)
-	sessionToken := ""
-	adFP := ""
-
-	if redirectURI != "" {
-		if parsed, err := url.Parse(redirectURI); err == nil {
-			sessionToken = parsed.Query().Get("session_token")
-			adFP = common.FirstNonEmpty(parsed.Query().Get("adFp"), parsed.Query().Get("adfp"))
-		}
-	}
-
-	return vkAPIError{
-		Code:           int(code),
-		Message:        message,
-		CaptchaSID:     common.StringifyAny(errMap["captcha_sid"]),
-		CaptchaTS:      common.StringifyAny(errMap["captcha_ts"]),
-		CaptchaAttempt: common.StringifyAny(errMap["captcha_attempt"]),
-		SessionToken:   sessionToken,
-		AdFP:           adFP,
-		RedirectURI:    redirectURI,
-	}
 }

@@ -18,7 +18,7 @@ type ServiceConfig struct {
 	AllowedKeys  []string `json:"allowed_keys,omitempty"`  // Client public keys with full access
 	ReadonlyKeys []string `json:"readonly_keys,omitempty"` // Client public keys that may only read
 
-	PersistDir string `json:"persist_dir,omitempty"` // Instance config persistence directory
+	Persist bool `json:"persist,omitempty"` // Save providers and instances to the data directory and restore them on start
 }
 
 // NewServiceConfigFromJSON creates a new ServiceConfig from a JSON

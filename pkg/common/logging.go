@@ -44,7 +44,7 @@ type PrettyHandler struct {
 	mu     *sync.Mutex  // serializes writes, shared with derived handlers
 }
 
-// NewPrettyHandler creates a new pretty-print logging handler for provided output stream with specified options
+// NewPrettyHandler creates a colored log handler writing to out
 func NewPrettyHandler(w io.Writer, opts *slog.HandlerOptions) slog.Handler {
 	var leveler slog.Leveler = slog.LevelInfo
 	if opts != nil && opts.Level != nil {

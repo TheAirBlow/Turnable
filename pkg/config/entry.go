@@ -1,9 +1,11 @@
+// Package config parses and validates client, server and service configs.
 package config
 
 import (
 	"crypto/mlkem"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -19,12 +21,6 @@ const (
 	DirectUserUUID = "INSECURE-DIRECT-RELAY" // User UUID required by direct mode
 )
 
-// Encryption modes
-const (
-	EncryptionHandshake = "handshake" // Only the handshake is encrypted
-	EncryptionFull      = "full"      // Every peer connection is encrypted
-)
-
 // PlatformConfigurer is implemented by platform handlers that read their own section of an entry
 type PlatformConfigurer interface {
 	Namespace() string                 // Returns the section namespace owned by the platform
@@ -34,12 +30,12 @@ type PlatformConfigurer interface {
 
 // PlatformEntry represents one way of reaching a server: a platform plus its own options
 type PlatformEntry struct {
-	Platform   string   `json:"platform"`             // Platform's unique ID
-	Public     bool     `json:"public,omitempty"`     // Available to all users without being listed for them (servers only)
-	Encryption string   `json:"encryption,omitempty"` // Encryption mode for legacy transports
-	Name       string   `json:"name,omitempty"`       // Display name
-	Priority   int      `json:"priority,omitempty"`   // Preference among entries the client may auto-pick, higher wins, ties broken randomly
-	Sections   Sections `json:"-"`                    // Component sections by namespace
+	Platform      string   `json:"platform"`                 // Platform's unique ID
+	Public        bool     `json:"public,omitempty"`         // Available to every user without being listed, servers only
+	SignalingOnly bool     `json:"signaling_only,omitempty"` // Only relays other platforms' handshakes, never carries data
+	Name          string   `json:"name,omitempty"`           // Display name
+	Priority      int      `json:"priority,omitempty"`       // Preference among entries the client may auto-pick, higher wins, ties broken randomly
+	Sections      Sections `json:"-"`                        // Component sections by namespace
 }
 
 // UnmarshalJSON decodes the known fields and keeps every other key as a raw section
@@ -60,15 +56,6 @@ func (e *PlatformEntry) UnmarshalJSON(data []byte) error {
 func (e PlatformEntry) MarshalJSON() ([]byte, error) {
 	type plain PlatformEntry
 	return joinSections(plain(e), e.Sections)
-}
-
-// EncryptionMode returns the encryption mode, defaulting to handshake
-func (e PlatformEntry) EncryptionMode() string {
-	if e.Encryption == "" {
-		return EncryptionHandshake
-	}
-
-	return e.Encryption
 }
 
 // Peers returns the peer connections per session requested by the turn section, at least 1
@@ -152,12 +139,6 @@ func (e PlatformEntry) Validate() error {
 		}
 	}
 
-	switch e.Encryption {
-	case "", EncryptionHandshake, EncryptionFull:
-	default:
-		return fmt.Errorf("invalid encryption mode: %s", e.Encryption)
-	}
-
 	turn, err := GetSection[TurnSection](e.Sections, "turn")
 	if err != nil {
 		return err
@@ -197,7 +178,7 @@ func ValidatePrivKey(s string) error {
 	return nil
 }
 
-// validateRetries checks that n is -1 (retry forever) or a non-negative retry count
+// validateRetries checks that n is -1 or a non-negative retry count
 func validateRetries(n int) error {
 	if n < -1 {
 		return fmt.Errorf("invalid fallback.retries: %d (must be -1 or greater)", n)
@@ -221,5 +202,24 @@ func validateHostPort(name, addr string) error {
 		return fmt.Errorf("invalid %s: %s (bad port)", name, addr)
 	}
 
+	return nil
+}
+
+// validateEntries validates every entry and requires at least one that can carry data
+func validateEntries(m PlatformMap) error {
+	data := false
+	for _, id := range m.IDs() {
+		if common.IsNullOrWhiteSpace(id) {
+			return errors.New("platform entry id must not be empty")
+		}
+		entry, _ := m.Get(id)
+		if err := entry.Validate(); err != nil {
+			return fmt.Errorf("platform %s: %w", id, err)
+		}
+		data = data || !entry.SignalingOnly
+	}
+	if !data {
+		return errors.New("at least one platform must not be signaling_only")
+	}
 	return nil
 }

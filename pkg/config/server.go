@@ -26,10 +26,9 @@ type ServerConfig struct {
 	Platforms  PlatformMap `json:"platforms"`         // Ways of reaching the server by entry ID, in declaration order
 	PubKey     string      `json:"pub_key"`           // Public key
 	PrivKey    string      `json:"priv_key"`          // Private key
-	ListenAddr string      `json:"listen_addr"`       // Listening address (IP:port)
+	ListenAddr string      `json:"listen_addr"`       // Address to listen on, as IP:port
 	Gateway    string      `json:"gateway,omitempty"` // Address clients connect to, the port defaults to the listening port
-	Proto      string      `json:"proto,omitempty"`   // Protocol to use
-	Cloak      string      `json:"cloak,omitempty"`   // Cloak method to use
+	Cloak      string      `json:"cloak,omitempty"`   // Cloak applied to every peer, none when empty
 	Fallback   Fallback    `json:"fallback"`          // Default platform retry and fallback behavior handed to clients, see ClientServer
 }
 
@@ -77,7 +76,7 @@ func (s *ServersConfig) GetServerConfig(id string) (*ServerConfig, error) {
 	return &cfg, nil
 }
 
-// GetProvider parses the provider config for specified provider ID and returns a provider instance without initializing it
+// GetProvider builds the provider with the given ID without starting it
 func (s *ServersConfig) GetProvider(id string) (providers.Provider, error) {
 	raw, ok := s.Providers[id]
 	if !ok {
@@ -105,15 +104,6 @@ func (s ServerConfig) ConnType() string {
 	}
 
 	return s.Type
-}
-
-// ProtoID returns the protocol ID, defaulting to none
-func (s ServerConfig) ProtoID() string {
-	if s.Proto == "" {
-		return "none"
-	}
-
-	return s.Proto
 }
 
 // GatewayAddr returns the host:port clients connect to, or an empty string without a gateway
@@ -144,17 +134,13 @@ func (s ServerConfig) Validate() error {
 		return errors.New("at least one platform is required")
 	}
 
+	if err := validateEntries(s.Platforms); err != nil {
+		return err
+	}
+
 	needsGateway := false
 	for _, id := range s.Platforms.IDs() {
-		if common.IsNullOrWhiteSpace(id) {
-			return errors.New("platform entry id must not be empty")
-		}
-
 		entry, _ := s.Platforms.Get(id)
-		if err := entry.Validate(); err != nil {
-			return fmt.Errorf("platform %s: %w", id, err)
-		}
-
 		needs, err := entry.NeedsGateway()
 		if err != nil {
 			return fmt.Errorf("platform %s: %w", id, err)
@@ -184,8 +170,8 @@ func (s ServerConfig) Validate() error {
 		}
 	}
 
-	if !common.ProtocolsHolder.Exists(s.ProtoID()) {
-		return fmt.Errorf("invalid protocol id: %s", s.ProtoID())
+	if s.Cloak != "" && !common.CloaksHolder.Exists(s.Cloak) {
+		return fmt.Errorf("invalid cloak: %s", s.Cloak)
 	}
 
 	if err := ValidatePubKey(s.PubKey); err != nil {

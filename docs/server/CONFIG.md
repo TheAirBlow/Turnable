@@ -8,26 +8,16 @@ Server configuration uses a single JSON file that contains multiple servers and 
     "main": {
       "platforms": {
         "vk-turn": {
-          "platform": "vk.com",
+          "platform": "vk",
           "vk": {
-            "type": "turn",
-            "call_id": "123456789"
+            "type": "turn"
           },
           "turn": {
-            "peers": 5
+            "peers": 10
           },
           "public": true,
-          "encryption": "handshake",
           "name": "VK TURN",
           "priority": 10
-        },
-        "vk-sfu": {
-          "platform": "vk.com",
-          "vk": {
-            "type": "sfu",
-            "call_id": "123456789"
-          },
-          "name": "VK SFU"
         }
       },
       "pub_key": "BWEx0ygunbFJFCrIN...",
@@ -35,8 +25,7 @@ Server configuration uses a single JSON file that contains multiple servers and 
       "listen_addr": "0.0.0.0:56000",
       "gateway": "203.0.113.45",
       "provider": "provider_main",
-      "proto": "dtls",
-      "cloak": "none",
+      "cloak": "srtp",
       "public": true,
       "fallback": {
         "retries": -1,
@@ -73,7 +62,7 @@ Server configuration uses a single JSON file that contains multiple servers and 
           },
           "servers": {
             "main": {
-              "allowed": ["vk-sfu"],
+              "allowed": ["vk-turn"],
               "disallowed": [],
               "overrides": {
                 "vk-turn": { "turn": { "peers": 10 } }
@@ -87,6 +76,8 @@ Server configuration uses a single JSON file that contains multiple servers and 
 }
 ```
 
+The example uses the recommended setup: VK or VK Teams, the `srtp` cloak and 10 peers per session. Tune `turn.peers` between 10 and 20, the ceiling imposed by VK's two TURN servers with 10 connections per IP each.
+
 ## Access Rules
 Servers, platform entries and routes all follow the same rules for a user:
 - **Public** items (`"public": true`) are available to everyone without being listed.
@@ -98,27 +89,26 @@ A server is reachable by a user when it is public or the user has an entry for i
 ## Server Configuration Fields
 | Field         | Type    | Required | Description                                                                                  |
 |---------------|---------|----------|----------------------------------------------------------------------------------------------|
-| `type`        | string  | No       | Connection type: `relay` (default, the only type supported)                                  |
-| `platforms`   | object  | Yes      | Platform entries by ID, see below                                                            |
-| `pub_key`     | string  | Yes      | Public key for encryption (base64, ML-KEM-768 format)                                        |
-| `priv_key`    | string  | Yes      | Private key matching the public key (base64, ML-KEM-768 format)                              |
-| `listen_addr` | string  | Yes      | Address to listen on (IP:port), usually `0.0.0.0:port`                                       |
-| `gateway`     | string  | TURN     | Public IP or hostname clients connect to. The port defaults to the one in `listen_addr`. Required when any platform entry relays through TURN |
-| `provider`    | string  | Yes      | Provider ID to use for this server                                                           |
-| `proto`       | string  | No       | Protocol (see [Protocols](../REFERENCE.md); defaults to `none`)                              |
-| `cloak`       | string  | No       | Traffic obfuscation method (currently only `none`)                                           |
-| `public`      | boolean | No       | Available to all users without being listed for them                                         |
-| `fallback`    | object  | No       | Default platform retry and fallback behavior handed to clients through generated configs, `{retries, randomize_order}` (see [client configuration](../client/CONFIG.md#retrying-and-switching-platforms)) |
+| `type`        | string  | No       | `relay` for TURN mode. Default and the only server type.                     |
+| `platforms`   | object  | Yes      | Platform entries by ID, see below.                                           |
+| `pub_key`     | string  | Yes      | Public key in ML-KEM-768 format.                                             |
+| `priv_key`    | string  | Yes      | Private key matching the public key, in ML-KEM-768 format.                   |
+| `listen_addr` | string  | Yes      | Listen address as IP:port, usually `0.0.0.0:port`.                           |
+| `gateway`     | string  | TURN     | Public IP clients connect to. Port defaults to `listen_addr`. Required for TURN platforms. |
+| `provider`    | string  | Yes      | Provider ID to use for this server.                                          |
+| `cloak`       | string  | No       | Cloak for every peer connection. Must match the clients. See [Cloaks](../REFERENCE.md#cloaks). |
+| `public`      | boolean | No       | Available to all users without being listed.                                 |
+| `fallback`    | object  | No       | Default `retries` and `randomize_order` for generated configs. See [client configuration](../client/CONFIG.md#retrying-and-switching-platforms). |
 
 ### Platform Entries
 | Field        | Type    | Required | Description                                                                          |
 |--------------|---------|----------|--------------------------------------------------------------------------------------|
-| `platform`   | string  | Yes      | Platform ID (e.g., `vk.com`)                                                         |
-| `public`     | boolean | No       | Available to all users without being listed for them                                 |
-| `encryption` | string  | No       | Encryption mode for legacy transports (see [Encryption Modes](../REFERENCE.md); defaults to `handshake`) |
-| `name`       | string  | No       | Display name for generated client configs                                            |
-| `priority`   | integer | No       | Preference among a server's entries when the client isn't forcing one via `--platform`; higher wins, ties broken by declaration order or `fallback.randomize_order` (defaults to `0`) |
-| `turn`       | object  | No       | `peers`: number of peer connections per session (default 1)                          |
+| `platform`   | string  | Yes      | Platform ID, for example `vk`.                                                    |
+| `public`     | boolean | No       | Available to all users without being listed.                                      |
+| `name`       | string  | No       | Display name for generated client configs.                                        |
+| `priority`   | integer | No       | Higher wins. Ties follow declaration order or `fallback.randomize_order`. Default `0`. |
+| `signaling_only` | boolean | No | Relays other platforms' handshakes and carries no traffic. See [Signaling-Only Platforms](../REFERENCE.md#signaling-only-platforms). |
+| `turn`       | object  | No       | `peers` is the peer count per session. Default 1.                                 |
 | *platform*   | object  | Yes      | The platform's own section, named after it. See the [platform guides](../platforms/VK.md) |
 
 ## Provider Types
@@ -158,13 +148,9 @@ Routes are keyed by their ID. Each one describes a destination that clients can 
 |--------------|---------|----------|---------------------------------------------------------------------------------------|
 | `target`     | string  | Yes      | Destination IP address and port (`IP:port`)                                           |
 | `socket`     | string  | Yes      | Socket type: `tcp` or `udp` (see [Socket Types](../REFERENCE.md))                     |
-| `transport`  | string  | No       | Transport protocol (see [Transports](../REFERENCE.md); defaults to `mpath` if omitted) |
 | `port_hint`  | integer | No       | Local port suggested to clients for this route, written into generated configs        |
 | `name`       | string or object | No | Display name, see below                                                         |
 | `public`     | boolean | No       | Available to all users without being listed for them                                  |
-
-> [!NOTE]
-> `mpath` is recommended for all routes. Otherwise, TCP routes must use `kcp` or `sctp`, and UDP should use `none`.
 
 ### Route Names
 A plain string is the name used whenever the route is alone in a config. The object form adds rules for configs that hold several routes:
@@ -193,18 +179,19 @@ Overrides are [JSON merge patches](https://datatracker.ietf.org/doc/html/rfc7396
 > [!WARNING]
 > User UUIDs are used for authentication. Treat them like passwords and never share them publicly.
 
-For reference on protocols, transports, encryption modes, and socket types, see [REFERENCE.md](../REFERENCE.md).
+For reference on layers, cloaks, socket types and MTU, see [REFERENCE.md](../REFERENCE.md).
 
 ## Generating Keys
-To generate a new key pair for encryption:
+To generate a new key pair for authentication and the key exchange:
 ```bash
 ./turnable config keygen
 ```
 
 ## Migrating From Older Configs
 The format changed without a compatibility layer, old server files and client URLs are rejected. Regenerate client configs after converting the server file:
-- `platform_id` and `call_id` moved into the platform entry's own section (`vk.call_id`), and a server now lists its platforms under `platforms`.
+- `platform_id` became `platform`, and a server now lists its platforms under `platforms`. Call IDs are gone: VK and VK Teams start their own call.
 - `public_ip` is now `gateway`. The port is optional and defaults to the one in `listen_addr`.
-- Provider `routes` and `users` are objects keyed by ID instead of arrays. A route's `address` and `port` became `target`, and `local_port` became `port_hint`. Route `encryption` moved to the platform entry.
+- Provider `routes` and `users` are objects keyed by ID instead of arrays. A route's `address` and `port` became `target`, and `local_port` became `port_hint`. Route `encryption` is gone, the server-wide `cloak` replaces it.
 - A user's `allowed_routes` became `routes.allowed`. The user fields `type`, `peers` and `forceturn` are gone. Set the peer count with `turn.peers` on the platform entry.
+- `proto` (server), `mask` (client), `encryption` (platform entry) and `transport` (route) are gone. Every session uses the multipath transport. Packets are authenticated but not encrypted, a cloak is what hides their contents.
 - Client URLs are now `turnable://` followed by a base64 blob, and client JSON uses the structure shown in [client configuration](../client/CONFIG.md).

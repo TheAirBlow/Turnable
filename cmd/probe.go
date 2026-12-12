@@ -45,12 +45,12 @@ func newProbeCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "probe <file>",
-		Short: "Checks which services are reachable under whitelists",
+		Short: "Check which services are reachable under whitelists",
 		Long: "Checks which services are reachable under whitelists.\n\n" +
-			"The file has one service per line: <name> <url1> [url2...]\n" +
-			"Every IPv4 address of every URL host gets a GET request.\n" +
-			"An entry like turn:IP[:port] (default port 3478) checks that a TURN server answers over UDP.\n" +
-			"An entry like sfu:IP:port checks that an SFU media server answers STUN over UDP.\n" +
+			"The file lists one service per line as <name> <url1> [url2...].\n" +
+			"Every IPv4 address of each URL host gets a GET request.\n" +
+			"turn:IP[:port] checks that a TURN server answers over UDP, on port 3478 by default.\n" +
+			"sfu:IP:port checks that an SFU media server answers STUN over UDP.\n" +
 			"Anything after a # is ignored.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -58,10 +58,10 @@ func newProbeCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&opts.force, "force", false, "skip checking whether we are under whitelists")
-	cmd.Flags().IntVarP(&opts.parallel, "parallel", "p", 64, "how many connections to make in parallel")
-	cmd.Flags().IntVarP(&opts.timeout, "timeout", "t", 5, "how long to wait until timing out, in seconds")
-	cmd.Flags().StringVarP(&opts.output, "output", "o", "", "file to output results to")
+	cmd.Flags().BoolVar(&opts.force, "force", false, "skip the whitelist check")
+	cmd.Flags().IntVarP(&opts.parallel, "parallel", "p", 64, "connections to make at once")
+	cmd.Flags().IntVarP(&opts.timeout, "timeout", "t", 5, "timeout in seconds")
+	cmd.Flags().StringVarP(&opts.output, "output", "o", "", "file to write results to")
 
 	return cmd
 }

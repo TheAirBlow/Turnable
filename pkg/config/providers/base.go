@@ -1,3 +1,4 @@
+// Package providers supplies the users and routes a server serves.
 package providers
 
 import (
@@ -27,14 +28,14 @@ type Provider interface {
 	Stop() error                         // Stops the provider connection
 }
 
-// Access represents a per-user allowlist, denylist and set of overrides for routes or platform entries
+// Access is a user's allowlist, denylist and overrides for routes or platform entries
 type Access struct {
 	Allowed    []string                   `json:"allowed,omitempty"`    // IDs made available even when not public
 	Disallowed []string                   `json:"disallowed,omitempty"` // IDs made unavailable even when public
 	Overrides  map[string]json.RawMessage `json:"overrides,omitempty"`  // JSON merge patches by ID, applied to generated client configs
 }
 
-// Allows reports whether an ID is available to the user; the denylist wins over the allowlist, which wins over public
+// Allows reports whether the user may use an ID, the denylist beating the allowlist and public
 func (a Access) Allows(id string, public bool) bool {
 	if slices.Contains(a.Disallowed, id) {
 		return false
@@ -125,13 +126,12 @@ const (
 
 // Route represents a tunnel route
 type Route struct {
-	ID        string `json:"-"`                   // Unique ID of this route, the key in the provider
-	Target    string `json:"target"`              // IP address and port of the destination
-	Socket    string `json:"socket"`              // Socket protocol to use
-	Transport string `json:"transport,omitempty"` // Transport protocol to use
-	PortHint  int    `json:"port_hint,omitempty"` // Local port suggested to clients, 0 for none
-	Name      Name   `json:"name,omitzero"`       // Display name
-	Public    bool   `json:"public,omitempty"`    // Available to all users without being listed for them
+	ID       string `json:"-"`                   // Unique ID of this route, the key in the provider
+	Target   string `json:"target"`              // IP address and port of the destination
+	Socket   string `json:"socket"`              // Socket protocol to use
+	PortHint int    `json:"port_hint,omitempty"` // Local port suggested to clients, 0 for none
+	Name     Name   `json:"name,omitzero"`       // Display name
+	Public   bool   `json:"public,omitempty"`    // Available to all users without being listed for them
 }
 
 // Address returns the IP address of the destination
@@ -154,18 +154,6 @@ func (r *Route) Validate() error {
 		// OK
 	default:
 		return fmt.Errorf("route %q has invalid socket type %q (must be tcp or udp)", r.ID, r.Socket)
-	}
-
-	if r.Transport == "" {
-		r.Transport = "mpath"
-	}
-
-	if r.Transport != "mpath" && !common.TransportsHolder.Exists(r.Transport) {
-		return fmt.Errorf("route %q has invalid transport: %s", r.ID, r.Transport)
-	}
-
-	if r.Socket == "tcp" && r.Transport == "none" {
-		return fmt.Errorf("transport is required for tcp to work reliably")
 	}
 
 	host, port, err := net.SplitHostPort(r.Target)

@@ -19,27 +19,27 @@ import (
 // Instance represents a managed Turnable server or client instance
 type Instance struct {
 	ID            string                 // Unique instance ID
-	ProviderUUID  string                 // UUID of the provider this instance uses (servers only)
+	ProviderUUID  string                 // UUID of the provider this instance uses, servers only
 	metaMu        sync.RWMutex           // Guards name and autostart
 	name          string                 // Display name
 	autostart     bool                   // Auto-start on service boot, also retries failed starts
 	config        string                 // Raw config JSON
-	listenAddrs   []string               // Listen addresses (clients only)
-	serverID      string                 // ID of the server in user access rules (servers) or the server to connect to (clients)
+	listenAddrs   []string               // Listen addresses, clients only
+	serverID      string                 // Server ID in access rules, or the server a client connects to
 	platformID    string                 // Platform spec: comma separated IDs tried in order, "@" for the rest by priority (clients only)
-	forcePlatform bool                   // Never switch away from platformID once its retries run out (clients only)
-	retries       *int                   // Overrides every platform's fallback.retries, nil to leave it alone (clients only)
-	server        *engine.TurnableServer // Server instance (nil for clients)
-	client        *engine.TurnableClient // Client instance (nil for servers)
+	forcePlatform bool                   // Stay on platformID when its retries run out, clients only
+	retries       *int                   // Overrides fallback.retries when set, clients only
+	server        *engine.TurnableServer // Server instance, nil for clients
+	client        *engine.TurnableClient // Client instance, nil for servers
 	status        atomic.Int32           // Current status
-	provider      providers.Provider     // Provider instance (servers only)
+	provider      providers.Provider     // Provider instance, servers only
 	lifeMu        sync.Mutex             // Serializes start and stop
 	stopped       bool                   // Whether Stop was called
-	unsubscribe   func()                 // Stops the session event feed (servers only)
+	unsubscribe   func()                 // Stops the session event feed, servers only
 	attempt       atomic.Int32           // Failed starts in a row, drives the retry backoff
 
 	usageMu sync.Mutex              // Guards unacked and token
-	unacked map[string]engine.Usage // Collected usage the panel has not confirmed yet (servers only)
+	unacked map[string]engine.Usage // Collected usage the panel has not confirmed, servers only
 	token   uint64                  // Token of the latest collected batch
 }
 
@@ -51,7 +51,7 @@ type instanceSpec struct {
 	autostart     bool     // Start with the service
 	providerUUID  string   // Provider UUID, servers only
 	listenAddrs   []string // Listen addresses, clients only
-	serverID      string   // Server ID in user access rules (servers) or server to connect to (clients)
+	serverID      string   // Server ID in access rules, or the server a client connects to
 	platformID    string   // Platform spec: comma separated IDs tried in order, "@" for the rest by priority, clients only
 	forcePlatform bool     // Never switch away from platformID once its retries run out, clients only
 	retries       *int     // Overrides every platform's fallback.retries, nil to leave it alone, clients only
@@ -90,8 +90,7 @@ func (i *Instance) spec() instanceSpec {
 	}
 }
 
-// collectUsage collects the usage since the last collect and returns every batch not yet acknowledged with its token.
-// A nil ack is a client that does not confirm, it gets everything pending once and nothing is kept.
+// collectUsage returns unconfirmed usage with its token, a nil ack keeping nothing
 func (i *Instance) collectUsage(ack *uint64) (map[string]engine.Usage, uint64) {
 	i.usageMu.Lock()
 	defer i.usageMu.Unlock()
@@ -247,8 +246,7 @@ func buildServerInstance(serverID string, rawConfig string, provider providers.P
 	return engine.NewTurnableServer(serverID, cfg, provider), nil
 }
 
-// buildClientInstance returns a TurnableClient from a client config, switching platforms on its
-// own once the current one runs out of retries unless forcePlatform pins it
+// buildClientInstance creates a client from a config, switching platforms unless forcePlatform is set
 func buildClientInstance(rawConfig string, serverID, platformID string, forcePlatform bool, retries *int) (*engine.TurnableClient, error) {
 	cfg, err := config.ParseClientConfig([]byte(rawConfig))
 	if err != nil {
@@ -375,7 +373,7 @@ func listFlagsInfo() []*pb.FlagInfo {
 	return out
 }
 
-// setUnsubscribe stores the function that ends the session event feed, calling it right away if the instance already stopped
+// setUnsubscribe stores the event feed's stop function, calling it if the instance already stopped
 func (i *Instance) setUnsubscribe(fn func()) {
 	i.lifeMu.Lock()
 	defer i.lifeMu.Unlock()

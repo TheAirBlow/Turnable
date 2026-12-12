@@ -25,10 +25,8 @@ var (
 // defaultTTL is used for every entry since the native resolver does not expose real TTLs
 const defaultTTL = 5 * time.Minute
 
-const (
-	dnsCacheLocalName  = ".dns_cache"     // DNS cache file name in the working directory
-	dnsCacheGlobalName = "dns_cache.json" // DNS cache file name in the global config directory
-)
+// dnsCacheName is the DNS cache file name inside the data directory
+const dnsCacheName = "dns_cache.json"
 
 // warmupDomains contains a list of domains to resolve when warmup is requested
 var warmupDomains = []string{
@@ -58,36 +56,44 @@ type dnsCacheFile struct {
 	Entries map[string]dnsCacheEntry `json:"entries"` // Cached entries by host name
 }
 
-// init loads DNS cache state from disk
-func init() {
-	primary, fallback := CachePaths(dnsCacheLocalName, dnsCacheGlobalName)
-	if loadDNSCacheFrom(primary) {
-		return
-	}
+// loadDNSCacheOnce loads DNS cache state from disk on first use, after runtime flags are applied
+var loadDNSCacheOnce sync.Once
 
-	loadDNSCacheFrom(fallback)
+// ensureDNSCacheLoaded loads the DNS cache from disk once
+func ensureDNSCacheLoaded() {
+	loadDNSCacheOnce.Do(loadDNSCache)
 }
 
-// loadDNSCacheFrom loads cache entries from a single cache file path
-func loadDNSCacheFrom(path string) bool {
-	if strings.TrimSpace(path) == "" {
-		return false
+// loadDNSCache loads DNS cache state from disk
+func loadDNSCache() {
+	path := dnsCachePath()
+	if path == "" {
+		return
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) == 0 {
-		return false
+		return
 	}
 
 	var payload dnsCacheFile
 	if err := json.Unmarshal(data, &payload); err != nil || len(payload.Entries) == 0 {
-		return false
+		return
 	}
 
 	dnsCacheMu.Lock()
 	dnsCache = payload.Entries
 	dnsCacheMu.Unlock()
-	return true
+}
+
+// dnsCachePath returns the DNS cache file path, or empty when no data directory is set
+func dnsCachePath() string {
+	dir := DataDir()
+	if dir == "" {
+		return ""
+	}
+
+	return filepath.Join(dir, dnsCacheName)
 }
 
 // persistDNSCache persists the current DNS cache to disk
@@ -108,18 +114,16 @@ func persistDNSCache() {
 		return
 	}
 
-	primary, fallback := CachePaths(dnsCacheLocalName, dnsCacheGlobalName)
-
-	if tryWriteCache(primary, data) == nil {
-		return
-	}
-	if tryWriteCache(fallback, data) == nil {
+	path := dnsCachePath()
+	if path == "" {
 		return
 	}
 
-	cacheWarnOnce.Do(func() {
-		slog.Warn("failed to persist dns cache", "primary", primary, "fallback", fallback)
-	})
+	if err := tryWriteCache(path, data); err != nil {
+		cacheWarnOnce.Do(func() {
+			slog.Warn("failed to persist dns cache", "path", path, "error", err)
+		})
+	}
 }
 
 // tryWriteCache attempts to write DNS cache JSON to the given file path
@@ -156,6 +160,7 @@ func entryIPs(entry dnsCacheEntry) []net.IP {
 
 // cacheGet reads a cache entry by normalized host
 func cacheGet(host string) (dnsCacheEntry, bool) {
+	ensureDNSCacheLoaded()
 	dnsCacheMu.RLock()
 	entry, ok := dnsCache[host]
 	dnsCacheMu.RUnlock()
@@ -168,6 +173,7 @@ func cacheSet(host string, ips []net.IP, ttl time.Duration) {
 		return
 	}
 
+	ensureDNSCacheLoaded()
 	stringsIP := make([]string, 0, len(ips))
 	for _, ip := range ips {
 		if ip != nil {
@@ -187,6 +193,7 @@ func cacheSet(host string, ips []net.IP, ttl time.Duration) {
 
 // bumpCacheExpiry extends every cached entry's expiration by its own last recorded TTL
 func bumpCacheExpiry() {
+	ensureDNSCacheLoaded()
 	dnsCacheMu.Lock()
 	for host, entry := range dnsCache {
 		if entry.TTL <= 0 {

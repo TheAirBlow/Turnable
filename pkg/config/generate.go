@@ -10,7 +10,7 @@ import (
 	"github.com/theairblow/turnable/pkg/config/providers"
 )
 
-// AccessibleEntries returns the IDs of the platform entries of a server the user may use, in declaration order
+// AccessibleEntries returns the platform entry IDs the user may use on this server
 func (s ServerConfig) AccessibleEntries(serverID string, user *providers.User) []string {
 	access, listed := user.Servers[serverID]
 	if !s.Public && !listed {
@@ -82,7 +82,6 @@ func (s *ServersConfig) GenerateClientConfig(provs map[string]providers.Provider
 			Platforms: NewPlatformMap(),
 			PubKey:    srv.PubKey,
 			Gateway:   srv.GatewayAddr(),
-			Proto:     srv.ProtoID(),
 			Cloak:     srv.Cloak,
 			Fallback:  srv.Fallback,
 		}
@@ -120,19 +119,11 @@ func (s *ServersConfig) GenerateClientConfig(provs map[string]providers.Provider
 	ordered := make([]providers.Route, 0, len(routes))
 	for _, id := range sortedKeys(routes) {
 		route := routes[id]
-		transport := route.Transport
-		if transport == "mpath" {
-			transport = ""
-		}
-
-		cfg.Routes[id] = ClientRoute{Socket: route.Socket, Transport: transport, PortHint: route.PortHint, Name: route.Name.Singular}
+		cfg.Routes[id] = ClientRoute{Socket: route.Socket, PortHint: route.PortHint, Name: route.Name.Singular}
 		ordered = append(ordered, route)
 	}
 
 	cfg.Name = ResolveName(ordered)
-	if err := fillEncryption(cfg); err != nil {
-		return nil, err
-	}
 
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("failed to validate generated client config: %w", err)
@@ -141,7 +132,7 @@ func (s *ServersConfig) GenerateClientConfig(provs map[string]providers.Provider
 	return cfg, nil
 }
 
-// selectRoutes picks the requested routes out of the accessible ones, or all of them when none are requested
+// selectRoutes picks the requested routes from the accessible ones, or all of them
 func selectRoutes(accessible []providers.Route, ids []string) ([]providers.Route, error) {
 	if len(ids) == 0 {
 		return accessible, nil
@@ -162,28 +153,6 @@ func selectRoutes(accessible []providers.Route, ids []string) ([]providers.Route
 	}
 
 	return out, nil
-}
-
-// fillEncryption sets the encryption mode on entries when legacy transports need one
-func fillEncryption(cfg *ClientConfig) error {
-	if len(cfg.Routes) == 0 {
-		return errors.New("at least one route is required")
-	}
-
-	if cfg.Routes[cfg.RouteIDs()[0]].TransportID() == "mpath" {
-		return nil
-	}
-
-	for id, server := range cfg.Servers {
-		for _, entryID := range server.Platforms.IDs() {
-			entry, _ := server.Platforms.Get(entryID)
-			entry.Encryption = entry.EncryptionMode()
-			server.Platforms.Set(entryID, entry)
-		}
-		cfg.Servers[id] = server
-	}
-
-	return nil
 }
 
 // ResolveName builds the display name of a config holding the given routes

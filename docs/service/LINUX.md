@@ -37,7 +37,7 @@ sudo /opt/turnable/turnable service server -c /opt/turnable/service.json
 Available flags:
 ```
 -c, --config string   service config JSON file path (default "service.json")
--p, --persist string  directory to persist instance configs for auto-restart
+-p, --persist         save instances to the data directory and restore them on start
 -V, --verbose         enable verbose debug logging
 ```
 
@@ -53,7 +53,7 @@ Type=simple
 User=nobody
 Group=nogroup
 WorkingDirectory=/opt/turnable
-ExecStart=/opt/turnable/turnable service server -c /opt/turnable/service.json -p /var/lib/turnable/instances
+ExecStart=/opt/turnable/turnable service server -c /opt/turnable/service.json -p
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal

@@ -253,7 +253,7 @@ func (u *udpPeerStream) Close() error {
 	return nil
 }
 
-// deliver queues a packet for reading; returns false if the buffer is full or the stream is closed
+// deliver queues a packet, reporting false when the buffer is full or the stream closed
 func (u *udpPeerStream) deliver(packet []byte) bool {
 	if u.ctx.Err() != nil {
 		return false

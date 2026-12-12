@@ -12,13 +12,12 @@ import (
 // routeFromInfo converts a protobuf route into a provider route
 func routeFromInfo(info *pb.RouteInfo) *providers.Route {
 	r := &providers.Route{
-		ID:        info.Id,
-		Target:    info.Target,
-		Socket:    info.Socket,
-		Transport: info.Transport,
-		PortHint:  int(info.PortHint),
-		Name:      providers.Name{Singular: info.Name},
-		Public:    info.Public,
+		ID:       info.Id,
+		Target:   info.Target,
+		Socket:   info.Socket,
+		PortHint: int(info.PortHint),
+		Name:     providers.Name{Singular: info.Name},
+		Public:   info.Public,
 	}
 
 	if m := info.NameMultiple; m != nil {
@@ -36,13 +35,12 @@ func routeFromInfo(info *pb.RouteInfo) *providers.Route {
 // routeToInfo converts a provider route into its protobuf form
 func routeToInfo(r providers.Route) *pb.RouteInfo {
 	info := &pb.RouteInfo{
-		Id:        r.ID,
-		Target:    r.Target,
-		Socket:    r.Socket,
-		Transport: r.Transport,
-		PortHint:  int32(r.PortHint),
-		Name:      r.Name.Singular,
-		Public:    r.Public,
+		Id:       r.ID,
+		Target:   r.Target,
+		Socket:   r.Socket,
+		PortHint: int32(r.PortHint),
+		Name:     r.Name.Singular,
+		Public:   r.Public,
 	}
 
 	if m := r.Name.Multiple; m != nil {

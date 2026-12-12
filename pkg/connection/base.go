@@ -1,3 +1,4 @@
+// Package connection defines the connection handlers that tie the other layers together.
 package connection
 
 import (
@@ -12,12 +13,13 @@ import (
 	"github.com/theairblow/turnable/pkg/flags"
 )
 
+// init registers the connection flags
 func init() {
 	flags.Register(flags.Def{
 		Key:         "quit_after_auth",
 		Kind:        flags.KindBool,
 		Default:     "false",
-		Description: "exit with code 0 as soon as platform authorization succeeds",
+		Description: "exit right after authorizing with the platform",
 	})
 }
 

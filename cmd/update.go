@@ -19,11 +19,12 @@ import (
 )
 
 const (
-	repoSlug      = "TheAirBlow/Turnable"
-	updateTmpGlob = ".turnable-update-*"
-	oldSuffix     = ".old"
+	repoSlug      = "TheAirBlow/Turnable" // GitHub repository releases are fetched from
+	updateTmpGlob = ".turnable-update-*"  // glob of temporary files a failed update leaves behind
+	oldSuffix     = ".old"                // suffix of the replaced binary kept until the next start
 )
 
+// releaseVersion matches a release tag like v1.2.3
 var releaseVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 // updateOptions holds CLI flags for the update subcommand
@@ -45,7 +46,7 @@ func newUpdateCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&opts.force, "force", false, "update even on dev builds or when already up to date")
+	cmd.Flags().BoolVar(&opts.force, "force", false, "update dev builds and current versions too")
 	cmd.Flags().BoolVarP(&opts.clean, "clean", "c", false, "remove leftover update files and exit")
 
 	return cmd
@@ -174,7 +175,7 @@ func download(url string, dst io.Writer) error {
 	return nil
 }
 
-// progress prints download progress to stderr, redrawing one line on a terminal and logging every 10% otherwise
+// progress prints download progress to stderr
 type progress struct {
 	total   int64 // expected size, -1 when unknown
 	done    int64

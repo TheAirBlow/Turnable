@@ -1,3 +1,4 @@
+// Package vk connects through VK calls.
 package vk
 
 import (
@@ -11,7 +12,7 @@ import (
 	"time"
 
 	"github.com/theairblow/turnable/pkg/platform"
-	"github.com/theairblow/turnable/pkg/protocol"
+	"github.com/theairblow/turnable/pkg/platform/turn"
 	http "github.com/useflyent/fhttp"
 
 	"github.com/gorilla/websocket"
@@ -25,11 +26,9 @@ const (
 	vkLoginEndpoint   = "https://login.vk.ru"          // VK login endpoint
 	vkCallsEndpoint   = "https://calls.okcdn.ru/fb.do" // VK calls backend endpoint
 	vkClientID        = "6287487"                      // VK OAuth client ID
-	vkClientSecret    = "QbYic1K3lEV5kTGiqlq2"         // VK OAuth client secret
-	vkAPIVersion      = "5.275"                        // VK API version used by this client
+	vkAPIVersion      = "5.291"                        // VK API version used by this client
 	vkCallsAppKey     = "CGMMEJLGDIHBABABA"            // VK calls application key
 	vkCallsClientVer  = "1.1"                          // VK calls client version
-	vkCaptchaRetries  = 3                              // Max number of captcha retry attempts
 	vkVideoTrackSlots = 36                             // Maximum video track slots reported to VK
 )
 
@@ -42,17 +41,13 @@ type Handler struct {
 	log        *slog.Logger          // logger, the default one when unset
 	httpClient *http.Client          // HTTP client with the browser profile
 	profile    common.BrowserProfile // browser fingerprint to imitate
-	captchas   int                   // number of captcha challenges solved so far
 
-	section             Section             // configured vk section
-	callID              string              // call ID
-	joinURL             string              // call join link
-	username            string              // display name in the call
-	messagesAccessToken string              // token for the messages API
-	anonymToken         string              // anonymous call token
-	sessionKey          string              // OK API session key
-	endpoint            string              // signaling websocket endpoint
-	turnInfos           []protocol.TURNInfo // TURN servers handed out for the call
+	section             Section     // configured vk section
+	callID              string      // call ID
+	messagesAccessToken string      // token for the messages API
+	sessionKey          string      // OK API session key
+	endpoint            string      // signaling websocket endpoint
+	turnInfos           []turn.Info // TURN servers handed out for the call
 
 	conn         *websocket.Conn    // signaling websocket
 	seq          int                // next signaling sequence number
@@ -90,29 +85,7 @@ type vkParticipant struct {
 
 // ID returns the unique ID of this handler
 func (V *Handler) ID() string {
-	// note: kept at vk.com for backwards compatibility
-	return "vk.com"
-}
-
-// GetConfig returns the platform configuration
-func (V *Handler) GetConfig() platform.Config {
-	return platform.Config{
-		HasInsecureAuth:     true,
-		HasTURNPerIPLimits:  true, // TODO: im not sure about this
-		HasInsecureTURN:     true,
-		HasSharedTURNLimits: false,
-		MaxTURNConnections:  10,
-		BandwidthRelay:      250 * 1024,
-		BandwidthP2P:        0,
-	}
-}
-
-// GetTURNInfo returns the latest TURN server credentials learned from VK signaling
-func (V *Handler) GetTURNInfo() []protocol.TURNInfo {
-	V.ensureInit()
-	V.mu.RLock()
-	defer V.mu.RUnlock()
-	return V.turnInfos
+	return "vk"
 }
 
 // GetPeers returns all currently known peers connected to the call
@@ -282,20 +255,7 @@ func (V *Handler) browserProfile() common.BrowserProfile {
 	return V.profile
 }
 
-// rotateBrowserProfile switches to a new browser fingerprint for every captcha after the first
-func (V *Handler) rotateBrowserProfile() {
-	V.mu.Lock()
-	defer V.mu.Unlock()
-
-	if V.captchas > 0 {
-		V.profile = common.RandomBrowserProfile()
-		V.logger().Debug("vk browser profile rotated", "user_agent", V.profile.UserAgent)
-	}
-
-	V.captchas++
-}
-
-// ensureParticipant returns the participant entry for the given ID, creating it if needed; mu must be held
+// ensureParticipant returns or creates a participant, mu must be held
 func (V *Handler) ensureParticipant(participantID int64) *vkParticipant {
 	if participant := V.participantsByID[participantID]; participant != nil {
 		return participant
@@ -305,7 +265,7 @@ func (V *Handler) ensureParticipant(participantID int64) *vkParticipant {
 	return participant
 }
 
-// lookupParticipant resolves a peer or participant ID to a participant entry; mu must be held
+// lookupParticipant finds a participant by peer or participant ID, mu must be held
 func (V *Handler) lookupParticipant(sourceID string) *vkParticipant {
 	if sourceID == "" {
 		return nil

@@ -1,3 +1,4 @@
+// Package engine runs Turnable clients and servers on top of the connection handlers.
 package engine
 
 import (
@@ -50,13 +51,12 @@ func NewTurnableClient(cfg *config.ClientTarget) *TurnableClient {
 	return newTurnableClient(cfg, nil)
 }
 
-// NewSwitchingClient creates a Turnable client that calls onSwitch for a new target instead of
-// giving up whenever cfg's platform runs out of retries
+// NewSwitchingClient creates a client that asks onSwitch for a new target when retries run out
 func NewSwitchingClient(cfg *config.ClientTarget, onSwitch SwitchFunc) *TurnableClient {
 	return newTurnableClient(cfg, onSwitch)
 }
 
-// newTurnableClient builds a TurnableClient around cfg, switching platforms through onSwitch when it is not nil
+// newTurnableClient creates a client, switching platforms through onSwitch when it is set
 func newTurnableClient(cfg *config.ClientTarget, onSwitch SwitchFunc) *TurnableClient {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &TurnableClient{
@@ -166,9 +166,7 @@ func (c *TurnableClient) connectBackend(target *config.ClientTarget) error {
 	return nil
 }
 
-// forwardEvents republishes a backend's events on the client's stable stream. Once the backend
-// gives up because its platform ran out of retries, it asks onSwitch for a new target and keeps
-// going on that one instead of stopping the client.
+// forwardEvents republishes backend events and switches platforms once retries run out
 func (c *TurnableClient) forwardEvents(target *config.ClientTarget, handler connection.Handler, events <-chan connection.ConnectEvent) {
 	var last connection.ConnectEvent
 	for ev := range events {
@@ -195,7 +193,7 @@ func (c *TurnableClient) forwardEvents(target *config.ClientTarget, handler conn
 	c.out.Close()
 }
 
-// routeListenAddr picks where route i listens: user port, config suggestion, base port plus i, then defaultBasePort plus i
+// routeListenAddr picks the local address route i listens on
 func routeListenAddr(listenAddrs []string, i int, suggested int) (string, error) {
 	baseAddr := "127.0.0.1:0"
 	if len(listenAddrs) > 0 {
@@ -238,7 +236,7 @@ func (c *TurnableClient) IsRunning() bool {
 	return c.running.Load()
 }
 
-// Events returns the connection handler's connectivity transition stream, stable across platform switches
+// Events returns connectivity changes, stable across platform switches
 func (c *TurnableClient) Events() <-chan connection.ConnectEvent {
 	return c.out.Chan()
 }
@@ -273,7 +271,7 @@ func (c *TurnableClient) acceptRouteClients(acceptCh <-chan AcceptedClient, rout
 	}
 }
 
-// handleClient opens a tinymux channel for the given route and pipes the local client through it
+// handleClient pipes a local client through a new channel, closing it while disconnected
 func (c *TurnableClient) handleClient(local AcceptedClient, routeIdx byte) {
 	handler := c.activeHandler()
 	if handler == nil {

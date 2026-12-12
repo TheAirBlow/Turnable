@@ -52,7 +52,7 @@ func (b *logBroadcast) dispatch(rec *pb.LogRecord) {
 	}
 }
 
-// LogRelayHandler is a slog handler that forwards records to all service clients and an inner handler
+// LogRelayHandler forwards log records to service clients and an inner handler
 type LogRelayHandler struct {
 	inner     slog.Handler  // handler records are also passed to
 	broadcast *logBroadcast // subscribers to forward records to

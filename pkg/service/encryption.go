@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/theairblow/turnable/pkg/connection"
+	"github.com/theairblow/turnable/pkg/signal"
 )
 
 // KeyPair holds a parsed ML-KEM768 keypair for service encryption
@@ -56,8 +56,8 @@ type serviceEncLayer struct {
 
 // newServiceEncLayer derives directional AEAD contexts from the shared key
 func newServiceEncLayer(sharedKey []byte, isClient bool) *serviceEncLayer {
-	clientKey, clientPrefix := connection.DeriveTunnelMaterial(sharedKey, "client->server")
-	serverKey, serverPrefix := connection.DeriveTunnelMaterial(sharedKey, "server->client")
+	clientKey, clientPrefix := signal.DeriveTunnelMaterial(sharedKey, "client->server")
+	serverKey, serverPrefix := signal.DeriveTunnelMaterial(sharedKey, "server->client")
 
 	var readKey, writeKey []byte
 	var readPrefix, writePrefix [4]byte
@@ -69,8 +69,8 @@ func newServiceEncLayer(sharedKey []byte, isClient bool) *serviceEncLayer {
 		readKey, readPrefix = clientKey, clientPrefix
 	}
 
-	rAEAD, _ := connection.NewTunnelAEAD(readKey)
-	wAEAD, _ := connection.NewTunnelAEAD(writeKey)
+	rAEAD, _ := signal.NewTunnelAEAD(readKey)
+	wAEAD, _ := signal.NewTunnelAEAD(writeKey)
 
 	return &serviceEncLayer{
 		readAEAD:    rAEAD,

@@ -22,6 +22,7 @@ import (
 	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/flags"
+	"github.com/theairblow/turnable/pkg/platform/vk"
 	"github.com/theairblow/turnable/pkg/service"
 	pb "github.com/theairblow/turnable/pkg/service/proto"
 )
@@ -29,7 +30,7 @@ import (
 // serviceServerOptions holds CLI flags for the service server subcommand
 type serviceServerOptions struct {
 	configPath string // service config path
-	persistDir string // directory for persisted state
+	persist    bool   // persist state to the data directory
 	verbose    bool   // enable debug logging
 }
 
@@ -47,7 +48,7 @@ type serviceClientOptions struct {
 func newServiceCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "service",
-		Short: "Service mode server and client",
+		Short: "Run or control the service",
 	}
 
 	root.AddCommand(newServiceServerCommand())
@@ -61,15 +62,15 @@ func newServiceServerCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "server",
-		Short: "Starts the service server",
+		Short: "Start the service",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return serviceServerMain(opts)
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.configPath, "config", "c", "service.json", "service config JSON file path")
-	cmd.Flags().StringVarP(&opts.persistDir, "persist", "p", "", "directory to persist instance configs for auto-restart on startup")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "V", false, "enable verbose debug logging")
+	cmd.Flags().StringVarP(&opts.configPath, "config", "c", "service.json", "service config path")
+	cmd.Flags().BoolVarP(&opts.persist, "persist", "p", false, "save instances to the data directory and restore them on start")
+	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "V", false, "log debug output")
 	return cmd
 }
 
@@ -79,18 +80,18 @@ func newServiceClientCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "client [command]",
-		Short: "Starts the service REPL client",
+		Short: "Open the service console",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.command = strings.Join(args, " ")
 			return serviceClientMain(opts)
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.unixSocket, "unix", "u", "", "unix socket file path to connect to")
-	cmd.Flags().StringVarP(&opts.serverAddr, "address", "a", "", "TCP address and port to connect to")
-	cmd.Flags().StringVarP(&opts.pubKey, "pub-key", "p", "", "client public ML-KEM-768 key for auth")
-	cmd.Flags().StringVarP(&opts.privKey, "priv-key", "k", "", "client private ML-KEM-768 key for auth")
-	cmd.Flags().StringVarP(&opts.serverKey, "server-key", "s", "", "service public ML-KEM-768 key to pin, protects against impersonation")
+	cmd.Flags().StringVarP(&opts.unixSocket, "unix", "u", "", "unix socket to connect to")
+	cmd.Flags().StringVarP(&opts.serverAddr, "address", "a", "", "TCP address to connect to")
+	cmd.Flags().StringVarP(&opts.pubKey, "pub-key", "p", "", "your public key for auth")
+	cmd.Flags().StringVarP(&opts.privKey, "priv-key", "k", "", "your private key for auth")
+	cmd.Flags().StringVarP(&opts.serverKey, "server-key", "s", "", "service public key to pin")
 	return cmd
 }
 
@@ -101,6 +102,8 @@ func serviceServerMain(opts *serviceServerOptions) error {
 	}
 
 	_ = flags.Force("non_interactive", "true")
+
+	vk.StartBackgroundRefresh()
 
 	configData, err := os.ReadFile(opts.configPath)
 	if err != nil {
@@ -117,19 +120,14 @@ func serviceServerMain(opts *serviceServerOptions) error {
 		return fmt.Errorf("failed to validate service cfg: %w", err)
 	}
 
+	if opts.persist {
+		cfg.Persist = true
+	}
+
 	slog.Info("starting service server")
 	server, err := service.NewServer(cfg)
 	if err != nil {
 		return fmt.Errorf("invalid service cfg: %w", err)
-	}
-
-	if opts.persistDir != "" {
-		persistDir := resolve(opts.persistDir)
-		if cfg.PersistDir != "" && resolve(cfg.PersistDir) != persistDir {
-			slog.Warn("--persist overrides persist_dir from the service config", "config", cfg.PersistDir, "flag", persistDir)
-		}
-
-		server.SetPersistDir(persistDir)
 	}
 
 	if err := server.Start(); err != nil {
@@ -1070,7 +1068,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			if len(parts) < 4 {
-				fmt.Printf("usage: %s <provider_uuid> <route_id> <address:port> [socket] [transport] [name] [port_hint] [public]\n", parts[0])
+				fmt.Printf("usage: %s <provider_uuid> <route_id> <address:port> [socket] [name] [port_hint] [public]\n", parts[0])
 				continue
 			}
 
@@ -1130,7 +1128,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 
 			fmt.Printf("Routes in provider %s:\n", parts[1])
 			for _, route := range routes {
-				fmt.Printf("  %s: %s (%s/%s)\n", route.Id, route.Target, route.Socket, route.Transport)
+				fmt.Printf("  %s: %s (%s)\n", route.Id, route.Target, route.Socket)
 			}
 		case "add-user", "update-user":
 			c := getClient()
@@ -1342,8 +1340,8 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			fmt.Println("  validate-provider <config|@file>              validate a provider config")
 			fmt.Println()
 			fmt.Println("Provider Routes:")
-			fmt.Println("  add-route <provider_uuid> <route_id> <address:port> [socket] [transport] [name] [port_hint] [public]")
-			fmt.Println("  update-route <provider_uuid> <route_id> <address:port> [socket] [transport] [encryption] [name]")
+			fmt.Println("  add-route <provider_uuid> <route_id> <address:port> [socket] [name] [port_hint] [public]")
+			fmt.Println("  update-route <provider_uuid> <route_id> <address:port> [socket] [name] [port_hint] [public]")
 			fmt.Println("                                         add or replace a route, defaults: udp none handshake")
 			fmt.Println("  delete-route <provider_uuid> <route_id>                remove a route from a provider")
 			fmt.Println("  list-routes <provider_uuid>                            list routes in a provider")
@@ -1387,38 +1385,37 @@ func serviceClientMain(opts *serviceClientOptions) error {
 	}
 }
 
-// parseRoute builds a route from <route_id> <address:port> [socket] [transport] [name] [port_hint] [public]
+// parseRoute builds a route from <route_id> <address:port> [socket] [name] [port_hint] [public]
 func parseRoute(args []string) (*pb.RouteInfo, error) {
 	if _, _, err := net.SplitHostPort(args[1]); err != nil {
 		return nil, fmt.Errorf("target must be <address:port>: %w", err)
 	}
 
 	route := &pb.RouteInfo{
-		Id:        args[0],
-		Target:    args[1],
-		Socket:    "udp",
-		Transport: "none",
-		Name:      args[0],
+		Id:     args[0],
+		Target: args[1],
+		Socket: "udp",
+		Name:   args[0],
 	}
 
-	for i, dst := range []*string{&route.Socket, &route.Transport, &route.Name} {
+	for i, dst := range []*string{&route.Socket, &route.Name} {
 		if len(args) > i+2 {
 			*dst = args[i+2]
 		}
 	}
 
-	if len(args) > 5 {
-		hint, err := strconv.Atoi(args[5])
+	if len(args) > 4 {
+		hint, err := strconv.Atoi(args[4])
 		if err != nil {
-			return nil, fmt.Errorf("invalid port hint %q", args[5])
+			return nil, fmt.Errorf("invalid port hint %q", args[4])
 		}
 		route.PortHint = int32(hint)
 	}
 
-	if len(args) > 6 {
-		public, err := strconv.ParseBool(args[6])
+	if len(args) > 5 {
+		public, err := strconv.ParseBool(args[5])
 		if err != nil {
-			return nil, fmt.Errorf("invalid public %q", args[6])
+			return nil, fmt.Errorf("invalid public %q", args[5])
 		}
 		route.Public = public
 	}
@@ -1426,7 +1423,7 @@ func parseRoute(args []string) (*pb.RouteInfo, error) {
 	return route, nil
 }
 
-// parseUser builds a user from <user_uuid> [allowed_routes] [disallowed_routes] [server.<id>.allowed|disallowed=<list>]...
+// parseUser builds a user from add-user arguments
 func parseUser(args []string) (*pb.UserInfo, error) {
 	user := &pb.UserInfo{Uuid: args[0], Routes: &pb.AccessInfo{}}
 

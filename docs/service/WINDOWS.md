@@ -23,15 +23,15 @@ Unix sockets are not supported on Windows. You must use `listen_addr` with a TCP
 turnable.exe service server -c service.json
 ```
 
-To specify custom config and persistence directories:
+To specify a custom config path and persist instances:
 ```cmd
-turnable.exe service server -c C:\Turnable\service.json -p C:\Turnable\instances
+turnable.exe service server -c C:\Turnable\service.json -p
 ```
 
 Available flags:
 ```
 -c, --config string   service config JSON file path (default "service.json")
--p, --persist string  directory to persist instance configs for auto-restart
+-p, --persist         save instances to the data directory and restore them on start
 -V, --verbose         enable verbose debug logging
 ```
 
@@ -46,7 +46,7 @@ Open PowerShell **as Administrator** and run:
 ```powershell
 cd C:\path\to\nssm\win64
 .\nssm.exe install Turnable "C:\Turnable\turnable.exe" `
-  "service server -c C:\Turnable\service.json -p C:\Turnable\instances"
+  "service server -c C:\Turnable\service.json -p"
 ```
 
 ### Step 3: Configure the service
@@ -121,7 +121,7 @@ Get-EventLog -LogName Application -Source Turnable -Newest 50
 
 View persistent instance logs from the CLI client:
 ```bash
-turnable.exe service client --unix /run/turnable/turnable.sock
+turnable.exe service client --address 127.0.0.1:9000
 > logs
 ```
 

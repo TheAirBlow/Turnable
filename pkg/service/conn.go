@@ -17,10 +17,10 @@ import (
 const (
 	serviceVersion = uint32(4) // Server protocol version
 
-	maxFrameSize       = 8 * 1024 * 1024 // Largest accepted frame after the handshake
-	maxHandshakeFrame  = 16 * 1024       // Largest accepted frame during the handshake
-	handshakeTimeout   = 10 * time.Second
-	handshakeConfirmed = "TSVC-OK" // First encrypted frame each side sends to prove it derived the same keys
+	maxFrameSize       = 8 * 1024 * 1024  // Largest accepted frame after the handshake
+	maxHandshakeFrame  = 16 * 1024        // Largest accepted frame during the handshake
+	handshakeTimeout   = 10 * time.Second // limit for the whole handshake
+	handshakeConfirmed = "TSVC-OK"        // First encrypted frame each side sends to prove it derived the same keys
 )
 
 // role is the access level of a service client
@@ -103,7 +103,7 @@ func readFramedLimit(nc net.Conn, msg proto.Message, limit uint32) error {
 	return proto.Unmarshal(data, msg)
 }
 
-// confirmKeys exchanges the first encrypted frame, which only succeeds when both sides derived the same keys
+// confirmKeys exchanges a first encrypted frame to check both sides derived the same keys
 func confirmKeys(ec net.Conn, send bool) error {
 	if send {
 		_, err := ec.Write([]byte(handshakeConfirmed))
@@ -128,8 +128,7 @@ func joinSecrets(clientSide, serverSide []byte) []byte {
 	return append(append([]byte{}, clientSide...), serverSide...)
 }
 
-// serverHandshake sends ServerHello and negotiates encryption, returns wrapped conn, client public key and its role.
-// The client proves it holds the private key of the public key it claims, since only that key can decapsulate the second secret.
+// serverHandshake negotiates encryption and proves the client owns the key it claims
 func serverHandshake(nc net.Conn, kp *KeyPair, keys *keyring) (net.Conn, []byte, role, error) {
 	_ = nc.SetDeadline(time.Now().Add(handshakeTimeout))
 	defer func() { _ = nc.SetDeadline(time.Time{}) }()
@@ -191,8 +190,7 @@ func serverHandshake(nc net.Conn, kp *KeyPair, keys *keyring) (net.Conn, []byte,
 	return wrapped, clientHello.PublicKey, clientRole, nil
 }
 
-// clientHandshake reads ServerHello and negotiates encryption, returns wrapped conn.
-// A pinned server key makes the handshake fail when the server presents another key or no encryption at all.
+// clientHandshake negotiates encryption, failing when a pinned server key does not match
 func clientHandshake(nc net.Conn, kp *KeyPair, serverPub []byte) (net.Conn, error) {
 	_ = nc.SetDeadline(time.Now().Add(handshakeTimeout))
 	defer func() { _ = nc.SetDeadline(time.Time{}) }()

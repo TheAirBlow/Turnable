@@ -20,8 +20,8 @@ type sectionDef struct {
 }
 
 var (
-	sectionMu   sync.RWMutex
-	sectionDefs = map[string]*sectionDef{}
+	sectionMu   sync.RWMutex               // guards sectionDefs
+	sectionDefs = map[string]*sectionDef{} // registered sections by namespace
 )
 
 // RegisterSection registers the typed struct owned by a section namespace
@@ -102,7 +102,7 @@ func jsonName(f reflect.StructField) string {
 // entryKeys lists the keys of a platform entry that are not section namespaces
 var entryKeys = map[string]bool{"platform": true, "public": true, "encryption": true, "name": true, "priority": true}
 
-// splitKnown decodes data into known and returns every top-level key that is not one of its JSON fields
+// splitKnown decodes data into known and returns the keys it has no field for
 func splitKnown(data []byte, known any) (Sections, error) {
 	if err := json.Unmarshal(data, known); err != nil {
 		return nil, err
@@ -202,6 +202,7 @@ type TurnSection struct {
 	Peers int `json:"peers,omitempty" override:"true"` // Peer connections per session
 }
 
+// init registers the built-in sections
 func init() {
 	RegisterSection[TurnSection]("turn")
 }

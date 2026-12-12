@@ -42,19 +42,13 @@ func (V *Handler) Connect() error {
 	V.ensureInit()
 
 	V.mu.RLock()
-	callID := V.callID
 	endpoint := V.endpoint
 	profile := V.profile
 	videoTrackSlots := V.videoTrackSlots
 	V.mu.RUnlock()
 
-	if common.IsNullOrWhiteSpace(callID) {
-		V.logger().Warn("vk signaling connect rejected: not authorized")
-		return errors.New("authorize must be called before connect")
-	}
-
 	if common.IsNullOrWhiteSpace(endpoint) {
-		if err := V.authorize(); err != nil {
+		if err := V.authorize(context.Background()); err != nil {
 			return err
 		}
 
@@ -327,7 +321,7 @@ func (V *Handler) handleIncomingMessage(msg *vkMessage) []platform.Event {
 	return nil
 }
 
-// handleConnectionSnapshot registers participants from the initial connection snapshot; mu must be held
+// handleConnectionSnapshot registers participants from the first snapshot, mu must be held
 func (V *Handler) handleConnectionSnapshot(conversation map[string]any) []platform.Event {
 	participantsRaw, ok := conversation["participants"].([]any)
 	if !ok || len(participantsRaw) == 0 {
@@ -510,7 +504,7 @@ func (V *Handler) writeSimpleCommand(command string, payload map[string]any) err
 	return V.writeCommandLocked(command, payload)
 }
 
-// writeCommandLocked serializes and writes a signaling command; connMu must be held by caller
+// writeCommandLocked writes a signaling command, connMu must be held
 func (V *Handler) writeCommandLocked(command string, payload map[string]any) error {
 	sequence := V.seq
 	V.seq++

@@ -17,15 +17,14 @@ Create your configuration file (`config.json`) in the Turnable folder. See [Conf
 turnable.exe server
 ```
 
-To specify custom config and store file paths:
+To specify a custom config path:
 ```cmd
-turnable.exe server -c C:\path\to\config.json -s C:\path\to\store.json
+turnable.exe server -c C:\path\to\config.json
 ```
 
 Available flags:
 ```
 -c, --config string   server config JSON file path (default "config.json")
--s, --store string    server user/route store JSON file path (default "store.json")
 -V, --verbose         enable verbose debug logging
 ```
 

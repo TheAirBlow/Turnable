@@ -6,8 +6,7 @@ import (
 	"fmt"
 )
 
-// PlatformMap holds platform entries by ID, preserving the order they were declared in. That
-// order is what AutoChoice falls back to when two entries tie on priority.
+// PlatformMap holds platform entries by ID in declaration order
 type PlatformMap struct {
 	ids     []string
 	entries map[string]PlatformEntry
@@ -18,8 +17,7 @@ func NewPlatformMap() PlatformMap {
 	return PlatformMap{entries: map[string]PlatformEntry{}}
 }
 
-// PlatformsFrom builds a PlatformMap from a plain map, ordered alphabetically by ID since a Go
-// map carries no order of its own; prefer unmarshaling JSON when declaration order matters
+// PlatformsFrom builds a PlatformMap from a plain map, sorted by ID
 func PlatformsFrom(m map[string]PlatformEntry) PlatformMap {
 	pm := NewPlatformMap()
 	for _, id := range sortedKeys(m) {

@@ -23,15 +23,15 @@ Unix сокеты не поддерживаются на Windows. Вы долж�
 turnable.exe service server -c service.json
 ```
 
-Для указания пользовательских путей конфигурации и сохранения:
+Для указания пользовательского пути конфигурации и сохранения экземпляров:
 ```cmd
-turnable.exe service server -c C:\Turnable\service.json -p C:\Turnable\instances
+turnable.exe service server -c C:\Turnable\service.json -p
 ```
 
 Доступные флаги:
 ```
 -c, --config string   путь к JSON файлу конфигурации (по умолчанию "service.json")
--p, --persist string  директория для сохранения конфигураций для автозагрузки
+-p, --persist         сохранять экземпляры в директорию данных и восстанавливать при запуске
 -V, --verbose         включить подробное логирование отладки
 ```
 
@@ -46,7 +46,7 @@ turnable.exe service server -c C:\Turnable\service.json -p C:\Turnable\instances
 ```powershell
 cd C:\path\to\nssm\win64
 .\nssm.exe install Turnable "C:\Turnable\turnable.exe" `
-  "service server -c C:\Turnable\service.json -p C:\Turnable\instances"
+  "service server -c C:\Turnable\service.json -p"
 ```
 
 ### Шаг 3: Сконфигурируйте сервис
@@ -121,7 +121,7 @@ Get-EventLog -LogName Application -Source Turnable -Newest 50
 
 Просмотр постоянных логов инстансов из CLI клиента:
 ```bash
-turnable.exe service client --unix /run/turnable/turnable.sock
+turnable.exe service client --address 127.0.0.1:9000
 > logs
 ```
 

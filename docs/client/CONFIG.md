@@ -2,7 +2,7 @@
 Turnable client configs come in two formats: JSON and URL. They hold exactly the same data. A URL is just the JSON, minified, compressed and base64-encoded.
 
 ## JSON Format
-A typical relay mode config looks like this:
+A typical TURN mode (`relay`) config looks like this:
 
 ```json
 {
@@ -10,32 +10,20 @@ A typical relay mode config looks like this:
     "main": {
       "platforms": {
         "vk-turn": {
-          "platform": "vk.com",
+          "platform": "vk",
           "vk": {
-            "type": "turn",
-            "call_id": "123456789"
+            "type": "turn"
           },
           "turn": {
-            "peers": 5
+            "peers": 10
           },
-          "encryption": "handshake",
           "name": "VK TURN",
           "priority": 10
-        },
-        "vk-sfu": {
-          "platform": "vk.com",
-          "vk": {
-            "type": "sfu",
-            "call_id": "123456789",
-            "username": "Zalupkin"
-          },
-          "name": "VK SFU"
         }
       },
       "pub_key": "AAAA+Db4QW...",
       "gateway": "203.0.113.45:56000",
-      "proto": "dtls",
-      "cloak": "none",
+      "cloak": "srtp",
       "fallback": {
         "retries": -1,
         "randomize_order": false
@@ -53,6 +41,8 @@ A typical relay mode config looks like this:
   "name": "HTTPS Server"
 }
 ```
+
+The example shows the recommended setup: VK or VK Teams, the `srtp` cloak and 10 peers. Generated configs use whatever the operator configured. The useful range is 10-20 peers, since VK's two TURN servers allow 10 connections per IP each.
 
 ## URL Format
 ```
@@ -73,7 +63,7 @@ Without `--platform`, every platform of the matching server(s) is a candidate, o
 - `--platform @,id1` tries every other platform by priority first, then `id1` last - forcing it behind the rest.
 - `--platform @` alone is the same as leaving `--platform` out.
 
-`--platform list` prints every server and platform the config offers instead of connecting.
+`--server list` prints every server in the config, and `--platform list` prints every server and platform. Both exit instead of connecting.
 
 ### Retrying and Switching Platforms
 Each platform's effective `fallback.retries` (from its server, see [Server Fields](#server-fields)) bounds how many times the client retries a failing connection on it before moving to the next platform in the order described above:
@@ -90,7 +80,7 @@ Service mode exposes the same two as `force_platform` and `retries` when startin
 ### Common Fields
 | Field     | Type   | Required | Description                                                                 |
 |-----------|--------|----------|-----------------------------------------------------------------------------|
-| `type`    | string | No       | Connection type: `relay` (default) or `direct`                              |
+| `type`    | string | No       | `relay` for TURN mode, `direct` for direct mode. Defaults to `relay`. |
 | `servers` | object | Yes      | Servers to connect to by ID                                                 |
 | `uuid`    | string | Yes      | Your unique user identifier                                                 |
 | `routes`  | object | Yes      | Routes to tunnel through by ID. Their order in a session is alphabetical    |
@@ -101,34 +91,31 @@ Service mode exposes the same two as `force_platform` and `retries` when startin
 |-------------|--------|----------|----------------------------------------------------------------------|
 | `platforms` | object | Yes      | Platform entries by ID, in declaration order, see below              |
 | `gateway`   | string | Yes      | Server gateway address (IP:port)                                     |
-| `proto`     | string | Relay    | Protocol (see [Protocols](../REFERENCE.md))                          |
-| `pub_key`   | string | Relay    | Server's public key (base64 encoded, ML-KEM-768 format)              |
-| `cloak`     | string | No       | Traffic obfuscation method (currently only `none`)                   |
-| `mask`      | string | No       | Outer encryption masking with `mpath`, `on` by default or `off`      |
-| `fallback`  | object | No       | `retries`: failed attempts on one platform before moving to the next, `-1` retries forever (default `0`). `randomize_order`: break same-priority ties randomly instead of by declaration order (default `false`). See [Retrying and Switching Platforms](#retrying-and-switching-platforms) |
+| `pub_key`   | string | TURN     | Server's public key in ML-KEM-768 format. Required in TURN mode. |
+| `cloak`     | string | No       | Cloak for every peer connection. See [Cloaks](../REFERENCE.md#cloaks). |
+| `fallback`  | object | No       | `retries` and `randomize_order`. See [Retrying and Switching Platforms](#retrying-and-switching-platforms). |
 
 ### Platform Entry Fields
 | Field        | Type   | Required | Description                                                                          |
 |--------------|--------|----------|--------------------------------------------------------------------------------------|
-| `platform`   | string | Yes      | Platform ID (e.g., `vk.com`)                                                         |
-| `encryption` | string | Legacy   | Encryption mode (see [Encryption Modes](../REFERENCE.md)). Required for legacy transports |
-| `name`       | string | No       | Display name for this entry                                                          |
-| `priority`   | integer | No      | Preference among this server's entries when none is forced by `--platform`; higher wins, ties broken by declaration order or `fallback.randomize_order` (default `0`) |
-| `turn`       | object | No       | `peers`: number of peer connections (minimum 1, default 1)                           |
+| `platform`   | string | Yes      | Platform ID, for example `vk`.                                                      |
+| `name`       | string | No       | Display name for this entry.                                                        |
+| `priority`   | integer | No       | Higher wins. Ties follow declaration order or `fallback.randomize_order`. Default `0`. |
+| `signaling_only` | boolean | No | Relays other platforms' handshakes and carries no traffic. See [Signaling-Only Platforms](../REFERENCE.md#signaling-only-platforms). |
+| `turn`       | object | No       | `peers` is the number of peer connections. Minimum 1, default 1.                    |
 | *platform*   | object | Yes      | The platform's own section, named after it. See the [platform guides](../platforms/VK.md) |
 
 ### Route Fields
 | Field       | Type    | Description                                                                                |
 |-------------|---------|--------------------------------------------------------------------------------------------|
 | `socket`    | string  | Socket type: `tcp` or `udp` (see [Socket Types](../REFERENCE.md))                          |
-| `transport` | string  | Transport protocol: `mpath` (default), `kcp`, `sctp`, or `none` (see [Transports](../REFERENCE.md)) |
 | `port_hint` | integer | Local port to listen on for this route. Duplicates are moved to the next free port         |
 | `name`      | string  | Display name for this route                                                                |
 
 ### Direct Mode
-Direct mode needs a single server with a single platform entry, `uuid` set to `INSECURE-DIRECT-RELAY`, and one route with `socket` `udp` and `transport` `none`. The server only needs `platforms` and `gateway`. Generate one with:
+Direct mode sets `type` to `direct` and needs a single server with a single platform entry, `uuid` set to `INSECURE-DIRECT-RELAY`, and one route with `socket` `udp`. The server only needs `platforms` and `gateway`. Generate one with:
 ```bash
-./turnable config direct <platform-id> <call-id> <gateway-addr>
+./turnable config direct <platform-id> <gateway-addr>
 ```
 
 ## Configuration Generation
@@ -137,7 +124,7 @@ To generate a client config from the server side, run the following command:
 ./turnable config generate <user-uuid> [route-id1 route-id2 ...]
 ```
 
-The config covers every server and platform the user can access. Without route IDs it includes every route the user can access. All routes of a config must use the same session type, so either only `mpath` routes or only routes with legacy transports.
+The config covers every server and platform the user can access. Without route IDs it includes every route the user can access. Before tunneling WireGuard or another UDP protocol, check the MTU it should use with `./turnable config mtu` (see [MTU](../REFERENCE.md#mtu)).
 
 Available flags:
 ```

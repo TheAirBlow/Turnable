@@ -1,61 +1,91 @@
 # Turnable Reference &nbsp;·&nbsp; [🇷🇺 RU](REFERENCE_RU.md)
 ## Connection Types
-| Type     | Description                                                                                                    |
-|----------|----------------------------------------------------------------------------------------------------------------|
-| `relay`  | Tunnels traffic through the platform's TURN server to the Turnable server gateway.                             |
-| `direct` | Tunnels traffic through the platform's TURN server directly to the destination server. **⚠️ Not recommended.** |
-| `p2p`    | Hides traffic inside fake screencasts routed through the platform's SFU. **⚠️ WIP**                            |
+| Type     | Mode   | Description                                              |
+|----------|--------|----------------------------------------------------------|
+| `relay`  | TURN   | Tunnels through the platform's TURN servers to a Turnable server. Default. |
+| `direct` | Direct | Tunnels to a UDP destination, with no server. Not recommended. |
 
-## Protocols
-| Protocol | Description                                                           |
-|----------|-----------------------------------------------------------------------|
-| `none`   | No protocol at all. **⚠️ Not recommended and is dangerous to use.**   |
-| `dtls`   | Raw DTLS. Simple but detectable. Only supported in `relay` mode.      |
-| `srtp`   | DTLS+SRTP. Mimics real media traffic. Forced in `p2p` mode.           |
+SFU mode is not implemented yet. `type: sfu` in a platform section parses, but connecting fails.
 
-## Transports
-| Transport | Description                                                                                                            |
-|-----------|------------------------------------------------------------------------------------------------------------------------|
-| `mpath`   | Default. One multipath session over all peers. Recommended for all routes.                                             |
-| `none`    | No transport protocol at all. Only use for UDP routes.                                                                 |
-| `kcp`     | [KCP](https://github.com/xtaci/kcp-go) - reliable and stable ordered stream over UDP. Recommended for TCP routes.      |
-| `sctp`    | [SCTP](https://en.wikipedia.org/wiki/Stream_Control_Transmission_Protocol) - supported but not ideal. Not recommended. |
+## Recommended Setup
+| Setting    | Value                                              |
+|------------|----------------------------------------------------|
+| Platform   | VK Teams, or VK if you have accounts.              |
+| Connection | TURN mode, the only working type.                  |
+| Cloak      | `srtp`, so peers look like WebRTC video.           |
+| Peers      | 10-20 per session, set with `turn.peers`.          |
+
+VK provides two TURN servers with 10 connections per IP each, and caps each peer at about 200 KB/s. That makes 20 peers the ceiling.
+
+## Layers
+| Layer     | Description                                                        |
+|-----------|--------------------------------------------------------------------|
+| Socket    | Local TCP and UDP listeners. Connections without a session are closed. |
+| Transport | Spreads one session over every peer connection and keeps it in order. |
+| Signaling | Handshake, authorization and authentication of every packet. |
+| Cloak     | Disguises the packets of each peer connection.                     |
+| Platform  | Authorizes with the platform and hands out peer connections.       |
+
+The handshake exchanges ML-KEM-768 keys. Every packet carries an AES-256-GCM tag. Contents are not encrypted, a cloak hides them. The transport estimates each peer's delivery rate and round-trip time, sends each packet where it will arrive earliest, and resends lost stream data on the best peer at the moment. Out-of-order datagrams wait briefly for the missing ones, so tunneled TCP does not see path reordering. A peer that stops answering is dropped and replaced.
+
+## Cloaks
+| Cloak  | Description                                          |
+|--------|------------------------------------------------------|
+| `none` | No masking.                                          |
+| `mask` | XORs each packet with a fixed key. Hides headers, not contents. |
+| `srtp` | **Recommended.** DTLS-SRTP handshake, then WebRTC video SRTP. 22 bytes per packet. |
+
+`mask` keeps the protocol magic and headers from showing as plaintext, but anyone who knows the key reads everything. `srtp` frames each packet as a VP8 video packet: a 12 byte RTP header, the payload masked with SRTP's AES-CM keystream, and a 10 byte HMAC-SHA1-80 tag. Payload type is 100 at 30 fps.
 
 ## Socket Types
-| Сокет | Описание                                                                                                |
-|-------|---------------------------------------------------------------------------------------------------------|
-| `tcp` | [TCP](https://en.wikipedia.org/wiki/Transmission_Control_Protocol) connection (for VLESS, Trojan, etc.) |
-| `udp` | [UDP](https://en.wikipedia.org/wiki/User_Datagram_Protocol) connection (for WireGuard, Hysteria, etc.)  |
+| Socket | Description                                                                                             |
+|--------|---------------------------------------------------------------------------------------------------------|
+| `tcp`  | [TCP](https://en.wikipedia.org/wiki/Transmission_Control_Protocol) connection (for VLESS, Trojan, etc.) |
+| `udp`  | [UDP](https://en.wikipedia.org/wiki/User_Datagram_Protocol) connection (for WireGuard, Hysteria, etc.)  |
 
-## Session Transports
-Relay mode only. Picked by the route transport, all routes of a config must use the same one.
+## MTU
+Each layer adds bytes to every packet, so a UDP route carries datagrams somewhat smaller than the link MTU. Larger datagrams are dropped. To see the limit for a config:
+```bash
+./turnable config mtu [client_config] <base_mtu>
+```
 
-| Session  | Description                                                                             |
-|----------|-----------------------------------------------------------------------------------------|
-| `mpath`  | Used by the `mpath` transport. Fastest and most stable, recommended.                    |
-| `legacy` | Used by `kcp`, `sctp` and `none`. Packets are spread across peers in round-robin order. |
+It prints each layer's overhead, the largest datagram that fits, and the WireGuard MTU to set on the tunnel interface. Without a config, a TURN platform with no cloak is assumed. With a 1500 byte link that comes to 1390 byte datagrams and a WireGuard MTU of 1358. The `link_mtu` flag tells peers the MTU of the network path they run on.
 
-With `mpath`, the outer DTLS/SRTP encryption is replaced by cheap masking, since the traffic is already encrypted. Set `mask=off` to keep it.
+## Commands
+| Command                              | Description                                                  |
+|--------------------------------------|--------------------------------------------------------------|
+| `server`                             | Runs a server. Flags: `-c`, `-V`.                            |
+| `client [config]`                    | Runs a client. Flags: `-l`, `-s`, `-p`, `-r`, `-i`, `-V`.     |
+| `service server` / `service client`  | Runs the management service or connects to it.               |
+| `config generate <uuid> [routes...]` | Generates a client config for a user.                        |
+| `config keygen`                      | Generates an ML-KEM-768 key pair.                            |
+| `config direct <id> <gateway>`       | Generates a direct mode client config.                       |
+| `config bootstrap [-o file]`         | Creates a server or service config interactively.            |
+| `config mtu [config] <base_mtu>`     | Prints per-layer overhead and the MTU left for tunneling.    |
+| `platform vk login`                  | Manages VK accounts. Also `accounts`, `delete`, `refresh`.   |
+| `probe <file>`                       | Checks which services are reachable under whitelists.        |
+| `cache-dns`                          | Resolves every configured host now, warming the DNS cache.   |
+| `update [--force] [--clean]`         | Updates the binary or removes leftover update files.         |
+| `flags`                              | Lists runtime flags with their type, value and description.  |
 
-## Encryption Modes
-| Mode        | Description                                                 |
-|-------------|-------------------------------------------------------------|
-| `handshake` | Encrypts only the initial handshake. Faster, less overhead. |
-| `full`      | Encrypts all traffic end-to-end.                            |
+`client` accepts a `turnable://` URL, a subscription URL, a JSON file or a file holding a URL. `--server list` and `--platform list` print the available choices. `probe` takes one service per line as `<name> <url...>`, or a `turn:` / `sfu:` UDP check.
 
-Encryption modes only apply to legacy transports, `mpath` always encrypts everything.
+## Signaling-Only Platforms
+A platform entry with `signaling_only` set never carries traffic. When another platform cannot finish its own signaling (for example, it needs a call made for this user), the client relays that platform's handshake to the server through a `signaling_only` entry, then connects through the original platform with the server's answer. No platform needs this yet.
 
 ## Runtime Flags
-Runtime flags are strongly typed switches read by name (e.g. `vk.manual_captcha`), independent of the JSON config. They can come from three places, lowest priority first:
+Runtime flags are strongly typed switches read by name (e.g. `vk.managed_mode`), independent of the JSON config. They can come from three places, lowest priority first:
 - the flag's own default;
-- its environment variable, the key uppercased with every `.` turned into `_` (so `vk.manual_captcha` reads `VK_MANUAL_CAPTCHA`);
-- `-f`/`--flag` on any `turnable` command, as `key=value`, comma-separated for several: `./turnable client -f vk.manual_captcha=0,vk.quit_after_auth=1,non_interactive`. A key with no `=` is treated as `=1` (true). `1` and `true` (also `0` and `false`) are interchangeable for bool flags.
+- its environment variable, the key uppercased with every `.` turned into `_` (so `vk.managed_mode` reads `VK_MANAGED_MODE`);
+- `-f`/`--flag` on any `turnable` command, as `key=value`, comma-separated for several: `./turnable client -f vk.managed_mode=1,quit_after_auth=1,non_interactive`. A key with no `=` is treated as `=1` (true). `1` and `true` (also `0` and `false`) are interchangeable for bool flags.
 
-`-f list` prints every flag with its type, current value, default and description instead of running the command. In service mode, flags can also be read and changed live through the `flags` and `set-flag` commands (see [service setup](service/SETUP.md)); the service forces `non_interactive` to `true` and locks it, so it cannot be set back from either side.
+`./turnable flags` prints every flag with its type, current value, default and description. In service mode, flags can also be read and changed live through the `flags` and `set-flag` commands (see [service setup](service/SETUP.md)); the service forces `non_interactive` to `true` and locks it, so it cannot be set back from either side.
 
 | Flag              | Type | Description                                                                 |
 |-------------------|------|------------------------------------------------------------------------------|
 | `non_interactive` | bool | Disable interactive prompts (always `true` and locked in service mode).    |
 | `quit_after_auth` | bool | Exit with code 0 as soon as platform authorization succeeds.                |
+| `link_mtu`        | int  | MTU of the network path to TURN servers and gateways (default `1500`).      |
+| `data_path`       | string | Directory for the DNS cache, service state and VK accounts. |
 
-Platform-specific flags are listed in the [platform guides](platforms/VK.md#runtime-flags).
+Platform-specific flags are listed in the [VK guide](platforms/VK.md#runtime-flags). The [VK Teams guide](platforms/VKTEAMS.md) has none.

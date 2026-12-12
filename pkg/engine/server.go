@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"log/slog"
 	"sync/atomic"
+	"time"
 
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/config/providers"
 	"github.com/theairblow/turnable/pkg/connection"
 )
+
+// activityReportEvery is how often changes in the live user, session and tunnel counts are logged
+const activityReportEvery = 5 * time.Second
 
 // TurnableServer represents a Turnable server
 type TurnableServer struct {
@@ -89,9 +93,31 @@ func (s *TurnableServer) Start() error {
 	s.handler = connHandler
 
 	go s.acceptClients(connHandler, socket)
+	go s.reportActivity()
 
 	success = true
 	return nil
+}
+
+// reportActivity logs the live user, session and tunnel counts whenever they changed
+func (s *TurnableServer) reportActivity() {
+	ticker := time.NewTicker(activityReportEvery)
+	defer ticker.Stop()
+	var last ServerStats
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		st := s.Stats()
+		if st.Users == last.Users && st.Sessions == last.Sessions && st.Channels == last.Channels {
+			continue
+		}
+		s.log.Info("server activity changed", "users", st.Users, "sessions", st.Sessions, "tunnels", st.Channels)
+		last = st
+	}
 }
 
 // IsRunning returns whether the Turnable server is currently running
@@ -138,7 +164,7 @@ func (s *TurnableServer) acceptClients(handler connection.Handler, socket Socket
 	}
 }
 
-// handleClient dials the backend route and pipes the tinymux channel through it
+// handleClient dials the backend route and pipes the client's channel through it
 func (s *TurnableServer) handleClient(client connection.ServerClient, socket SocketHandler) {
 	if int(client.RouteIdx) >= len(client.Routes) {
 		s.log.Warn("invalid route index", "addr", client.Address, "route_idx", client.RouteIdx, "routes", len(client.Routes))

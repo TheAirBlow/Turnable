@@ -92,6 +92,7 @@ type browserPlatform struct {
 	Fonts       [][]string      // detectable font sets
 }
 
+// browserPlatforms are the operating systems a browser profile picks from
 var browserPlatforms = []browserPlatform{
 	{
 		OS:          "Windows",
@@ -174,6 +175,7 @@ type browserLocale struct {
 	AcceptLanguage string
 }
 
+// browserLocales are the locales a browser profile picks from
 var browserLocales = []browserLocale{
 	{[]string{"ru-RU", "ru", "en-US", "en"}, "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"},
 	{[]string{"ru-RU", "ru", "en-US", "en"}, "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"},

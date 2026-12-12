@@ -72,7 +72,7 @@ func (V *Handler) fetchParticipantNames(ctx context.Context, callID, accessToken
 	return result, nil
 }
 
-// postVKFormRaw performs an HTTP request with all profile headers applied and returns the raw response body
+// postVKFormRaw sends a request with the profile headers and returns the raw body
 func (V *Handler) postVKFormRaw(ctx context.Context, method, endpoint string, form *common.Values, extraHeaders map[string]string) ([]byte, error) {
 	p := V.browserProfile()
 

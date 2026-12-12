@@ -26,7 +26,7 @@ type subscription struct {
 	Announce   string
 	SupportURL string
 	WebPage    string
-	Used       int64 // bytes used (upload + download)
+	Used       int64 // bytes uploaded and downloaded
 	Total      int64 // byte quota, 0 means unlimited
 	Expire     int64 // unix expiry, 0 means never
 	Options    []subscriptionOption
@@ -38,7 +38,7 @@ type subscriptionOption struct {
 	URL  string
 }
 
-// isSubscriptionURL reports whether raw is a single http(s) URL
+// isSubscriptionURL reports whether raw is a single HTTP or HTTPS URL
 func isSubscriptionURL(raw []byte) bool {
 	s := strings.TrimSpace(string(raw))
 	if strings.ContainsAny(s, "\r\n") {

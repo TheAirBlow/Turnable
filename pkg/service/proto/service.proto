@@ -517,6 +517,19 @@ message SetFlagResponse {
   string error = 1;
 }
 
+// AddVkAccountRequest pushes a VK account's persistent session cookie into the service, for
+// vk.managed_mode setups where an external process manages auth instead of the local login server
+message AddVkAccountRequest {
+  string cookie = 1; // the "p" session cookie from login.vk.ru
+}
+
+// AddVkAccountResponse is sent in reply to AddVkAccountRequest
+message AddVkAccountResponse {
+  string error = 1;
+  string account_id = 2;
+  string name = 3;
+}
+
 // ErrorResponse returns a fatal protocol-level error
 message ErrorResponse {
   string message = 1;
@@ -554,6 +567,7 @@ message Request {
     UpdateProviderRequest update_provider = 31;
     ListFlagsRequest list_flags = 32;
     SetFlagRequest set_flag = 33;
+    AddVkAccountRequest add_vk_account = 34;
   }
 }
 
@@ -592,5 +606,6 @@ message Response {
     UpdateProviderResponse update_provider = 35;
     ListFlagsResponse list_flags = 36;
     SetFlagResponse set_flag = 37;
+    AddVkAccountResponse add_vk_account = 38;
   }
 }

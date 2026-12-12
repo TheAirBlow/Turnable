@@ -16,15 +16,14 @@
 turnable.exe server
 ```
 
-Чтобы указать пользовательские пути к конфиг и store файлам:
+Чтобы указать пользовательский путь к конфигу:
 ```cmd
-turnable.exe server -c C:\path\to\config.json -s C:\path\to\store.json
+turnable.exe server -c C:\path\to\config.json
 ```
 
 Доступные флаги:
 ```
 -c, --config string   путь к JSON конфигу сервера (по умолчанию "config.json")
--s, --store string    путь к JSON хранилищу пользователей/маршрутов (по умолчанию "store.json")
 -V, --verbose         включить подробное debug логирование
 ```
 

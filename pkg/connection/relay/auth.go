@@ -1,0 +1,149 @@
+package relay
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/theairblow/turnable/pkg/common"
+	"github.com/theairblow/turnable/pkg/config"
+	"github.com/theairblow/turnable/pkg/config/providers"
+	"github.com/theairblow/turnable/pkg/signal"
+)
+
+// Session purposes
+const (
+	purposeData      = ""          // carries routes
+	purposeSignaling = "signaling" // only relays another platform's handshake
+)
+
+// Packet IDs of the external signaling namespace
+const extSignalRelay byte = 0x01
+
+// authRequest is the client's authorization request, sent once the session keys are set up
+type authRequest struct {
+	UserUUID string      `json:"user_uuid"`         // User's unique UUID
+	Platform string      `json:"platform"`          // ID of the platform entry the client connects through
+	Purpose  string      `json:"purpose,omitempty"` // Session purpose, data when empty
+	Routes   []authRoute `json:"routes,omitempty"`  // Requested routes in session order
+}
+
+// authRoute is a route requested by an authRequest
+type authRoute struct {
+	ID     string `json:"id"`     // Route ID
+	Socket string `json:"socket"` // Socket protocol
+}
+
+// extSignalRequest asks the server's side of a data platform to answer a relayed handshake
+type extSignalRequest struct {
+	Platform string `json:"platform"` // ID of the data platform entry
+	Request  []byte `json:"request"`  // Platform-defined request
+}
+
+// newAuthRequest builds the authorization request of a client target
+func newAuthRequest(t *config.ClientTarget) authRequest {
+	req := authRequest{UserUUID: t.UserUUID, Platform: t.EntryID, Routes: make([]authRoute, len(t.Routes))}
+	for i, r := range t.Routes {
+		req.Routes[i] = authRoute{ID: r.ID, Socket: r.Socket}
+	}
+	return req
+}
+
+// sessionInfo is what the server learned about an authorized session
+type sessionInfo struct {
+	purpose  string
+	platform string
+	user     *providers.User
+	routes   []providers.Route
+}
+
+// sessionInfoKey stores a sessionInfo in signal.Session.Values
+const sessionInfoKey = "relay"
+
+// infoOf returns the authorization result attached to a session
+func infoOf(s *signal.Session) *sessionInfo {
+	v, ok := s.Values.Load(sessionInfoKey)
+	if !ok {
+		return nil
+	}
+	return v.(*sessionInfo)
+}
+
+// authorize validates an authorization request and attaches the result to the session
+func (D *Handler) authorize(s *signal.Session, _ *signal.Link, body []byte) ([]byte, error) {
+	var req authRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, fmt.Errorf("failed to parse authorization request: %w", err)
+	}
+	if common.IsNullOrWhiteSpace(req.UserUUID) {
+		return nil, errors.New("authorization request is missing user_uuid")
+	}
+
+	user, err := D.provider.GetUser(req.UserUUID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve user: %w", err)
+	}
+	entry, err := D.accessibleEntry(user, req.Platform)
+	if err != nil {
+		return nil, err
+	}
+
+	info := &sessionInfo{purpose: req.Purpose, platform: req.Platform, user: user}
+	switch req.Purpose {
+	case purposeSignaling:
+		if !entry.SignalingOnly {
+			return nil, fmt.Errorf("platform %s is not a signaling platform", req.Platform)
+		}
+		s.HandleRequest(signal.NSExtSignal, extSignalRelay, func(_ *signal.Link, body []byte) ([]byte, error) {
+			return D.relayExternalSignaling(user, body)
+		})
+	case purposeData:
+		if entry.SignalingOnly {
+			return nil, fmt.Errorf("platform %s only carries signaling", req.Platform)
+		}
+		if info.routes, err = D.authorizeRoutes(user, req.Routes); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("unknown session purpose %q", req.Purpose)
+	}
+
+	s.Values.Store(sessionInfoKey, info)
+	return nil, nil
+}
+
+// accessibleEntry returns a platform entry of this server when the user may use it
+func (D *Handler) accessibleEntry(user *providers.User, entryID string) (config.PlatformEntry, error) {
+	entry, ok := D.serverConfig.Platforms.Get(entryID)
+	if !ok || !slices.Contains(D.serverConfig.AccessibleEntries(D.serverID, user), entryID) {
+		return entry, fmt.Errorf("user %s is not authorized for platform %s", user.UUID, entryID)
+	}
+	return entry, nil
+}
+
+// authorizeRoutes resolves the requested routes and checks the user may use each of them
+func (D *Handler) authorizeRoutes(user *providers.User, requested []authRoute) ([]providers.Route, error) {
+	if len(requested) == 0 {
+		return nil, errors.New("authorization request has no routes")
+	}
+	if len(requested) > 256 {
+		return nil, errors.New("too many routes requested")
+	}
+
+	routes := make([]providers.Route, 0, len(requested))
+	for i, cr := range requested {
+		route, err := D.provider.GetRoute(cr.ID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve route %d (%q): %w", i, cr.ID, err)
+		}
+		if !user.Routes.Allows(route.ID, route.Public) {
+			return nil, fmt.Errorf("user %s is not authorized for route %s", user.UUID, route.ID)
+		}
+		if cr.Socket != route.Socket {
+			return nil, fmt.Errorf("route %d (%q): expected socket %s, got %s", i, cr.ID, route.Socket, cr.Socket)
+		}
+		routes = append(routes, *route)
+	}
+	return routes, nil
+}

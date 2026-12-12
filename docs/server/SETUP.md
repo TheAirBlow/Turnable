@@ -6,7 +6,7 @@ Keep in mind that Turnable is just a tunnel, you still need a VPN or proxy clien
 - [Windows Setup](WINDOWS.md)
 - [Linux Setup](LINUX.md)
 
-### 1. Generate encryption keys
+### 1. Generate keys
 ```bash
 ./turnable config keygen
 ```
@@ -18,20 +18,22 @@ pub_key=BWEx0ygunbFJFCrIN...
 ```
 
 ### 2. Create configuration
-Create a `config.json` file with your servers and providers:
+Create a `config.json` file with your servers and providers. The interactive wizard does the same and writes the file for you:
+```bash
+./turnable config bootstrap
+```
 ```json
 {
   "servers": {
     "main": {
       "platforms": {
         "vk-turn": {
-          "platform": "vk.com",
+          "platform": "vk",
           "vk": {
-            "type": "turn",
-            "call_id": "123456789"
+            "type": "turn"
           },
           "turn": {
-            "peers": 5
+            "peers": 10
           },
           "public": true
         }
@@ -41,7 +43,7 @@ Create a `config.json` file with your servers and providers:
       "listen_addr": "0.0.0.0:56000",
       "gateway": "203.0.113.45",
       "provider": "provider_main",
-      "proto": "dtls",
+      "cloak": "srtp",
       "public": true
     }
   },
@@ -66,6 +68,8 @@ Create a `config.json` file with your servers and providers:
   }
 }
 ```
+
+This is the recommended setup: VK Teams or VK, the `srtp` cloak, and 10-20 peers per session. Use VK Teams if you do not want a VK account. Each of VK's two TURN servers allows 10 connections per IP, so 20 peers is the ceiling.
 
 Generate UUIDs at [uuidgenerator.net](https://www.uuidgenerator.net/).
 

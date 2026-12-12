@@ -1,270 +1,227 @@
+// Package relay tunnels routes to a Turnable server over the signaling and transport layers.
 package relay
 
 import (
 	"context"
-	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/theairblow/turnable/pkg/config"
+	"log/slog"
 	"net"
-	"time"
+	"strconv"
+	"sync"
+	"sync/atomic"
 
-	"github.com/google/uuid"
+	"github.com/theairblow/turnable/pkg/cloak"
+	"github.com/theairblow/turnable/pkg/config"
+	"github.com/theairblow/turnable/pkg/config/providers"
 	"github.com/theairblow/turnable/pkg/connection"
+	"github.com/theairblow/turnable/pkg/peer"
 	"github.com/theairblow/turnable/pkg/platform"
-	"github.com/theairblow/turnable/pkg/protocol"
+	"github.com/theairblow/turnable/pkg/platform/turn"
+	"github.com/theairblow/turnable/pkg/signal"
 	"github.com/theairblow/turnable/pkg/transport"
 )
 
-// handleIncomingPeer dispatches an incoming peer to the primary or secondary handler
-func (D *Handler) handleIncomingPeer(
-	ctx context.Context,
-	client protocol.ServerClient,
-	serverCfg *config.ServerConfig,
-	out chan<- connection.ServerClient,
-) error {
-	_ = client.Conn.SetDeadline(time.Now().Add(relayHandshakeTimeout))
+// Handler represents a relay connection handler, tunneling through a platform to a Turnable server
+type Handler struct {
+	running atomic.Bool // the handler is started or connected
 
-	encConn, err := connection.WrapServerEncryptedConn(client.Conn, serverCfg.PrivKey)
-	if err != nil {
-		_ = client.Conn.Close()
-		return fmt.Errorf("peer encryption setup: %w", err)
-	}
+	// server-side
+	serverID     string               // ID of the server being run
+	serverConfig *config.ServerConfig // config of the server being run
+	provider     providers.Provider   // user and route source
+	peers        *peer.UDPHub         // every incoming peer
+	hub          *signal.Hub          // sessions built from the peers
+	clients      chan connection.ServerClient
+	stop         context.CancelFunc
 
-	var challenge [8]byte
-	if _, err := rand.Read(challenge[:]); err != nil {
-		_ = encConn.Close()
-		return fmt.Errorf("generate challenge: %w", err)
-	}
-	if _, err := encConn.Write(challenge[:]); err != nil {
-		_ = encConn.Close()
-		return fmt.Errorf("write challenge: %w", err)
-	}
+	// client-side
+	client clientState
 
-	const maxHelloSize = 256 * 1024
-	buf := make([]byte, maxHelloSize)
-	n, err := encConn.Read(buf)
-	if err != nil {
-		_ = encConn.Close()
-		return fmt.Errorf("read hello: %w", err)
-	}
-	if n < 9 {
-		_ = encConn.Close()
-		return errors.New("hello packet too short")
-	}
-
-	if [8]byte(buf[1:9]) != challenge {
-		_ = encConn.Close()
-		return errors.New("challenge mismatch: possible replay")
-	}
-
-	switch buf[0] {
-	case relayHelloTypePrimary:
-		return D.handlePrimaryPeer(ctx, client, encConn, buf[9:n], serverCfg, out)
-	case relayHelloTypeSecondary:
-		return D.handleSecondaryPeer(client, encConn, buf[9:n])
-	default:
-		_ = encConn.Close()
-		return fmt.Errorf("unknown hello type %d", buf[0])
-	}
+	log *slog.Logger // logger
 }
 
-// handlePrimaryPeer handles a primary peer connection
-func (D *Handler) handlePrimaryPeer(
-	ctx context.Context,
-	client protocol.ServerClient,
-	encConn *connection.EncryptedConn,
-	helloPayload []byte,
-	serverCfg *config.ServerConfig,
-	out chan<- connection.ServerClient,
-) error {
-	configJSON, err := parsePrimaryHello(helloPayload)
-	if err != nil {
-		_ = writePrimaryAck(encConn, [16]byte{}, err.Error())
-		_ = encConn.Close()
-		return fmt.Errorf("parse primary hello: %w", err)
+// SetLogger changes the slog logger instance
+func (D *Handler) SetLogger(log *slog.Logger) {
+	if log == nil {
+		log = slog.Default()
 	}
+	D.log = log
+}
 
-	clientCfg, user, routes, err := D.validateClientConfig(configJSON)
+// logger returns the configured logger or the default one
+func (D *Handler) logger() *slog.Logger {
+	if D.log == nil {
+		return slog.Default()
+	}
+	return D.log
+}
+
+// ID returns the unique ID of this handler
+func (D *Handler) ID() string { return config.TypeRelay }
+
+// Start listens for peers and builds sessions from them
+func (D *Handler) Start(serverID string, cfg *config.ServerConfig, provider providers.Provider) error {
+	if !D.running.CompareAndSwap(false, true) {
+		return errors.New("already running")
+	}
+	D.serverID, D.serverConfig, D.provider = serverID, cfg, provider
+
+	hub, err := signal.NewHub(cfg.PrivKey, D.authorize, D.logger())
 	if err != nil {
-		_ = writePrimaryAck(encConn, [16]byte{}, err.Error())
-		_ = encConn.Close()
+		D.running.Store(false)
 		return err
 	}
 
-	sessionUUID := uuid.New()
-	var sessionUUIDBin [16]byte
-	copy(sessionUUIDBin[:], sessionUUID[:])
-
-	if err := writePrimaryAck(encConn, sessionUUIDBin, ""); err != nil {
-		_ = encConn.Close()
-		return fmt.Errorf("write primary ack: %w", err)
-	}
-
-	_ = encConn.SetDeadline(time.Time{})
-
-	sessionUUIDStr := sessionUUID.String()
-	sessionLog := D.log.With("session_uuid", sessionUUIDStr)
-	D.log.Info("relay handshake started", "addr", client.Address)
-
-	peerConn := connection.NewPeerConn(ctx)
-	peerConn.SetLogger(sessionLog)
-	newSess := &relayServerSession{
-		peerConn: peerConn,
-		userUUID: clientCfg.UserUUID,
-		routes:   routes,
-		fullEnc:  clientCfg.Encryption == config.EncryptionFull,
-	}
-
-	actual, loaded := D.sessions.LoadOrStore(sessionUUIDStr, newSess)
-	if loaded {
-		existSess := actual.(*relayServerSession)
-		var conn net.Conn
-		if existSess.fullEnc {
-			conn = encConn
-		} else {
-			conn = client.Conn
-		}
-		_ = existSess.peerConn.AddPeer(connection.OneShotDial(conn))
-		return nil
-	}
-
-	defer D.sessions.Delete(sessionUUIDStr)
-
-	var peer0 net.Conn
-	if clientCfg.Encryption == config.EncryptionFull {
-		peer0 = encConn
-	} else {
-		peer0 = client.Conn
-	}
-
-	_ = peerConn.AddPeer(connection.OneShotDial(peer0))
-
-	muxServer, err := connection.NewTinyMuxServer(peerConn)
-	if err != nil {
-		_ = peerConn.Close()
-		return fmt.Errorf("tinymux setup: %w", err)
-	}
-
-	defer func() { _ = muxServer.Close() }()
-	newSess.muxServer.Store(muxServer)
-	muxServer.SetLogger(sessionLog)
-
-	platformEntry, _ := serverCfg.Platforms.Get(clientCfg.Platform)
-	platformHandler, err := platform.NewHandler(platformEntry)
-	if err != nil {
-		return err
-	}
-	platformHandler.SetLogger(D.log)
-
-	platCfg := platformHandler.GetConfig()
-	muxServer.SetRateLimit(platCfg.BandwidthRelay * float64(clientCfg.Peers))
-
-	go func() {
-		select {
-		case <-peerConn.AllPeersGone():
-			_ = muxServer.Close()
-		case <-ctx.Done():
-		}
-	}()
-
-	D.log.Info("relay handshake completed", "addr", client.Address, "session_uuid", sessionUUIDStr, "user_uuid", clientCfg.UserUUID, "routes", len(routes))
-
-	for channel := range muxServer.AcceptChannels(ctx) {
-		routeIdx := channel.RouteIdx
-		if int(routeIdx) >= len(newSess.routes) {
-			D.log.Warn("client sent invalid route index", "flow_id", channel.FlowID, "route_idx", routeIdx, "max", len(newSess.routes)-1)
-			_ = channel.Conn.Close()
-			continue
-		}
-		route := newSess.routes[routeIdx]
-
-		transportID := clientCfg.Routes[routeIdx].Transport
-		if transportID == "" {
-			transportID = "mpath"
-		}
-		transportHandler, wrapErr := transport.GetHandler(transportID)
-		if wrapErr != nil {
-			D.log.Warn("transport setup failed", "flow_id", channel.FlowID, "route", route.ID, "error", wrapErr)
-			_ = channel.Conn.Close()
-			continue
-		}
-
-		conn, wrapErr := transportHandler.WrapServer(channel.Conn)
-		if wrapErr != nil {
-			D.log.Warn("transport wrap failed", "flow_id", channel.FlowID, "error", wrapErr)
-			_ = channel.Conn.Close()
-			continue
-		}
-
-		select {
-		case out <- connection.ServerClient{
-			Address:     client.Address,
-			Conn:        conn,
-			User:        user,
-			Routes:      newSess.routes,
-			RouteIdx:    routeIdx,
-			SessionUUID: fmt.Sprintf("%s:%d", sessionUUIDStr, channel.FlowID),
-		}:
-		case <-ctx.Done():
-			_ = channel.Conn.Close()
-			return nil
+	var conn net.PacketConn
+	if cfg.Gateway != "" {
+		if conn, err = net.ListenPacket("udp", cfg.ListenAddr); err != nil {
+			D.running.Store(false)
+			return fmt.Errorf("listen on %s: %w", cfg.ListenAddr, err)
 		}
 	}
 
-	select {
-	case <-ctx.Done():
-		_ = muxServer.Disconnect()
-	default:
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	D.stop = cancel
+	D.hub = hub
+	// replies cross the client's TURN leg, so they must fit the TURN-reduced MTU
+	D.peers = peer.NewUDPHub(conn, turn.PeerMTU(turn.LinkMTU(), false, true))
+	D.clients = make(chan connection.ServerClient, 64)
 
+	go D.servePeers(ctx)
+	go D.serveSessions(ctx)
+	D.logger().Info("relay server listening", "listen_addr", cfg.ListenAddr, "gateway", cfg.Gateway)
 	return nil
 }
 
-// handleSecondaryPeer handles a secondary peer connection
-func (D *Handler) handleSecondaryPeer(
-	client protocol.ServerClient,
-	encConn *connection.EncryptedConn,
-	helloPayload []byte,
-) error {
-	sessionUUIDBin, userUUID, err := parseSecondaryHello(helloPayload)
+// Stop closes every session and the listener
+func (D *Handler) Stop() error {
+	if !D.running.CompareAndSwap(true, false) {
+		return errors.New("not running")
+	}
+	D.stop()
+	return errors.Join(D.hub.Close(), D.peers.Close())
+}
+
+// AcceptClients emits a ServerClient for every stream opened by an authorized client
+func (D *Handler) AcceptClients(ctx context.Context) (<-chan connection.ServerClient, error) {
+	if D.clients == nil {
+		return nil, errors.New("server is not started")
+	}
+	return D.clients, nil
+}
+
+// servePeers uncloaks incoming peers and hands them to the signaling hub
+func (D *Handler) servePeers(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case p := <-D.peers.Accept():
+			go func() {
+				cloaked, err := platform.Cloak(ctx, D.serverConfig.Cloak, cloak.Server, p)
+				if err != nil {
+					D.logger().Warn("failed to apply cloak", "addr", p.RemoteAddr(), "error", err)
+					return
+				}
+				D.hub.Serve(cloaked)
+			}()
+		}
+	}
+}
+
+// serveSessions starts a transport on every authorized data session
+func (D *Handler) serveSessions(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case s := <-D.hub.Accepted():
+			info := infoOf(s)
+			if info == nil || info.purpose != purposeData {
+				continue
+			}
+			addr := ""
+			if links := s.Links(); len(links) > 0 {
+				addr = links[0].Peer.RemoteAddr().String()
+			}
+			D.logger().Info("client connected", "user", info.user.UUID, "addr", addr, "platform", info.platform, "session", s.ID, "routes", len(info.routes))
+			go func() {
+				<-s.Done()
+				D.logger().Info("client disconnected", "user", info.user.UUID, "addr", addr, "platform", info.platform, "session", s.ID)
+			}()
+			go D.serveStreams(ctx, s, info)
+		}
+	}
+}
+
+// serveStreams emits every stream the client opens on a session
+func (D *Handler) serveStreams(ctx context.Context, s *signal.Session, info *sessionInfo) {
+	tr := transport.New(s, D.logger().With("session", s.ID))
+	defer tr.Close()
+
+	sessionID := strconv.FormatUint(s.ID, 16)
+	for {
+		st, err := tr.Accept()
+		if err != nil {
+			return
+		}
+		if int(st.Route()) >= len(info.routes) {
+			_ = st.Close()
+			continue
+		}
+
+		var addr net.Addr = st.RemoteAddr()
+		if links := s.Links(); len(links) > 0 {
+			addr = links[0].Peer.RemoteAddr()
+		}
+		client := connection.ServerClient{
+			Address:     addr,
+			Conn:        st,
+			User:        info.user,
+			Routes:      info.routes,
+			RouteIdx:    st.Route(),
+			SessionUUID: sessionID,
+		}
+		select {
+		case D.clients <- client:
+		case <-ctx.Done():
+			_ = st.Close()
+			return
+		}
+	}
+}
+
+// relayExternalSignaling forwards a relayed handshake to the server side of a data platform
+func (D *Handler) relayExternalSignaling(user *providers.User, body []byte) ([]byte, error) {
+	var req extSignalRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, fmt.Errorf("failed to parse external signaling request: %w", err)
+	}
+	entry, err := D.accessibleEntry(user, req.Platform)
 	if err != nil {
-		_ = encConn.Close()
-		return fmt.Errorf("parse secondary hello: %w", err)
+		return nil, err
 	}
-
-	sessionUUIDStr := uuid.UUID(sessionUUIDBin).String()
-
-	existing, loaded := D.sessions.Load(sessionUUIDStr)
-	if !loaded {
-		_ = writeSecondaryAck(encConn, "session not found")
-		_ = encConn.Close()
-		return fmt.Errorf("secondary peer: session %s not found", sessionUUIDStr)
+	handler, err := platform.NewHandler(entry)
+	if err != nil {
+		return nil, err
 	}
-
-	sess := existing.(*relayServerSession)
-
-	if sess.userUUID != userUUID {
-		_ = writeSecondaryAck(encConn, "session not found")
-		_ = encConn.Close()
-		return fmt.Errorf("secondary peer: session mismatch for %s", sessionUUIDStr)
+	srv, ok := handler.(platform.ExternalSignalingServer)
+	if !ok {
+		return nil, fmt.Errorf("platform %s does not accept external signaling", req.Platform)
 	}
+	return srv.HandleExternalSignaling(context.Background(), req.Request)
+}
 
-	if err := writeSecondaryAck(encConn, ""); err != nil {
-		_ = encConn.Close()
-		return fmt.Errorf("write secondary ack: %w", err)
-	}
-
-	_ = encConn.SetDeadline(time.Time{})
-
-	var conn net.Conn
-	if sess.fullEnc {
-		conn = encConn
-	} else {
-		conn = client.Conn
-	}
-
-	_ = sess.peerConn.AddPeer(connection.OneShotDial(conn))
-
-	return nil
+// clientState is the client side of the handler
+type clientState struct {
+	mu        sync.RWMutex
+	target    *config.ClientTarget
+	session   *clientSession
+	events    *connection.EventStream
+	ctx       context.Context
+	cancel    context.CancelFunc
+	reconnect atomic.Bool
+	setup     sync.Mutex // serializes session setup
 }

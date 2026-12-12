@@ -4409,6 +4409,113 @@ func (x *SetFlagResponse) GetError() string {
 	return ""
 }
 
+// AddVkAccountRequest pushes a VK account's persistent session cookie into the service, for
+// vk.managed_mode setups where an external process manages auth instead of the local login server
+type AddVkAccountRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Cookie        string                 `protobuf:"bytes,1,opt,name=cookie,proto3" json:"cookie,omitempty"` // the "p" session cookie from login.vk.ru
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddVkAccountRequest) Reset() {
+	*x = AddVkAccountRequest{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[73]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddVkAccountRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddVkAccountRequest) ProtoMessage() {}
+
+func (x *AddVkAccountRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[73]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddVkAccountRequest.ProtoReflect.Descriptor instead.
+func (*AddVkAccountRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{73}
+}
+
+func (x *AddVkAccountRequest) GetCookie() string {
+	if x != nil {
+		return x.Cookie
+	}
+	return ""
+}
+
+// AddVkAccountResponse is sent in reply to AddVkAccountRequest
+type AddVkAccountResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Error         string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddVkAccountResponse) Reset() {
+	*x = AddVkAccountResponse{}
+	mi := &file_pkg_service_proto_service_proto_msgTypes[74]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddVkAccountResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddVkAccountResponse) ProtoMessage() {}
+
+func (x *AddVkAccountResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_service_proto_service_proto_msgTypes[74]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddVkAccountResponse.ProtoReflect.Descriptor instead.
+func (*AddVkAccountResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{74}
+}
+
+func (x *AddVkAccountResponse) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *AddVkAccountResponse) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *AddVkAccountResponse) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
 // ErrorResponse returns a fatal protocol-level error
 type ErrorResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -4419,7 +4526,7 @@ type ErrorResponse struct {
 
 func (x *ErrorResponse) Reset() {
 	*x = ErrorResponse{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[73]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4431,7 +4538,7 @@ func (x *ErrorResponse) String() string {
 func (*ErrorResponse) ProtoMessage() {}
 
 func (x *ErrorResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[73]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4444,7 +4551,7 @@ func (x *ErrorResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ErrorResponse.ProtoReflect.Descriptor instead.
 func (*ErrorResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{73}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *ErrorResponse) GetMessage() string {
@@ -4488,6 +4595,7 @@ type Request struct {
 	//	*Request_UpdateProvider
 	//	*Request_ListFlags
 	//	*Request_SetFlag
+	//	*Request_AddVkAccount
 	Payload       isRequest_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4495,7 +4603,7 @@ type Request struct {
 
 func (x *Request) Reset() {
 	*x = Request{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[74]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4507,7 +4615,7 @@ func (x *Request) String() string {
 func (*Request) ProtoMessage() {}
 
 func (x *Request) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[74]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4520,7 +4628,7 @@ func (x *Request) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Request.ProtoReflect.Descriptor instead.
 func (*Request) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{74}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *Request) GetRequestId() uint64 {
@@ -4780,6 +4888,15 @@ func (x *Request) GetSetFlag() *SetFlagRequest {
 	return nil
 }
 
+func (x *Request) GetAddVkAccount() *AddVkAccountRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*Request_AddVkAccount); ok {
+			return x.AddVkAccount
+		}
+	}
+	return nil
+}
+
 type isRequest_Payload interface {
 	isRequest_Payload()
 }
@@ -4892,6 +5009,10 @@ type Request_SetFlag struct {
 	SetFlag *SetFlagRequest `protobuf:"bytes,33,opt,name=set_flag,json=setFlag,proto3,oneof"`
 }
 
+type Request_AddVkAccount struct {
+	AddVkAccount *AddVkAccountRequest `protobuf:"bytes,34,opt,name=add_vk_account,json=addVkAccount,proto3,oneof"`
+}
+
 func (*Request_StartServer) isRequest_Payload() {}
 
 func (*Request_StartClient) isRequest_Payload() {}
@@ -4946,6 +5067,8 @@ func (*Request_ListFlags) isRequest_Payload() {}
 
 func (*Request_SetFlag) isRequest_Payload() {}
 
+func (*Request_AddVkAccount) isRequest_Payload() {}
+
 // Response is a service-to-client message, request_id is 0 for pushed logs and events
 type Response struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
@@ -4983,6 +5106,7 @@ type Response struct {
 	//	*Response_UpdateProvider
 	//	*Response_ListFlags
 	//	*Response_SetFlag
+	//	*Response_AddVkAccount
 	Payload       isResponse_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4990,7 +5114,7 @@ type Response struct {
 
 func (x *Response) Reset() {
 	*x = Response{}
-	mi := &file_pkg_service_proto_service_proto_msgTypes[75]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5002,7 +5126,7 @@ func (x *Response) String() string {
 func (*Response) ProtoMessage() {}
 
 func (x *Response) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_service_proto_service_proto_msgTypes[75]
+	mi := &file_pkg_service_proto_service_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5015,7 +5139,7 @@ func (x *Response) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Response.ProtoReflect.Descriptor instead.
 func (*Response) Descriptor() ([]byte, []int) {
-	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{75}
+	return file_pkg_service_proto_service_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *Response) GetRequestId() uint64 {
@@ -5311,6 +5435,15 @@ func (x *Response) GetSetFlag() *SetFlagResponse {
 	return nil
 }
 
+func (x *Response) GetAddVkAccount() *AddVkAccountResponse {
+	if x != nil {
+		if x, ok := x.Payload.(*Response_AddVkAccount); ok {
+			return x.AddVkAccount
+		}
+	}
+	return nil
+}
+
 type isResponse_Payload interface {
 	isResponse_Payload()
 }
@@ -5439,6 +5572,10 @@ type Response_SetFlag struct {
 	SetFlag *SetFlagResponse `protobuf:"bytes,37,opt,name=set_flag,json=setFlag,proto3,oneof"`
 }
 
+type Response_AddVkAccount struct {
+	AddVkAccount *AddVkAccountResponse `protobuf:"bytes,38,opt,name=add_vk_account,json=addVkAccount,proto3,oneof"`
+}
+
 func (*Response_StartServer) isResponse_Payload() {}
 
 func (*Response_StartClient) isResponse_Payload() {}
@@ -5500,6 +5637,8 @@ func (*Response_UpdateProvider) isResponse_Payload() {}
 func (*Response_ListFlags) isResponse_Payload() {}
 
 func (*Response_SetFlag) isResponse_Payload() {}
+
+func (*Response_AddVkAccount) isResponse_Payload() {}
 
 var File_pkg_service_proto_service_proto protoreflect.FileDescriptor
 
@@ -5805,9 +5944,16 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value\"'\n" +
 	"\x0fSetFlagResponse\x12\x14\n" +
-	"\x05error\x18\x01 \x01(\tR\x05error\")\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\"-\n" +
+	"\x13AddVkAccountRequest\x12\x16\n" +
+	"\x06cookie\x18\x01 \x01(\tR\x06cookie\"_\n" +
+	"\x14AddVkAccountResponse\x12\x14\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\")\n" +
 	"\rErrorResponse\x12\x18\n" +
-	"\amessage\x18\x01 \x01(\tR\amessage\"\xdd\x12\n" +
+	"\amessage\x18\x01 \x01(\tR\amessage\"\xaf\x13\n" +
 	"\aRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18d \x01(\x04R\trequestId\x12L\n" +
@@ -5838,8 +5984,9 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x0fupdate_provider\x18\x1f \x01(\v2*.turnable.service.v1.UpdateProviderRequestH\x00R\x0eupdateProvider\x12F\n" +
 	"\n" +
 	"list_flags\x18  \x01(\v2%.turnable.service.v1.ListFlagsRequestH\x00R\tlistFlags\x12@\n" +
-	"\bset_flag\x18! \x01(\v2#.turnable.service.v1.SetFlagRequestH\x00R\asetFlagB\t\n" +
-	"\apayload\"\x8d\x15\n" +
+	"\bset_flag\x18! \x01(\v2#.turnable.service.v1.SetFlagRequestH\x00R\asetFlag\x12P\n" +
+	"\x0eadd_vk_account\x18\" \x01(\v2(.turnable.service.v1.AddVkAccountRequestH\x00R\faddVkAccountB\t\n" +
+	"\apayload\"\xe0\x15\n" +
 	"\bResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18d \x01(\x04R\trequestId\x12M\n" +
@@ -5876,7 +6023,8 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\x0fupdate_provider\x18# \x01(\v2+.turnable.service.v1.UpdateProviderResponseH\x00R\x0eupdateProvider\x12G\n" +
 	"\n" +
 	"list_flags\x18$ \x01(\v2&.turnable.service.v1.ListFlagsResponseH\x00R\tlistFlags\x12A\n" +
-	"\bset_flag\x18% \x01(\v2$.turnable.service.v1.SetFlagResponseH\x00R\asetFlagB\t\n" +
+	"\bset_flag\x18% \x01(\v2$.turnable.service.v1.SetFlagResponseH\x00R\asetFlag\x12Q\n" +
+	"\x0eadd_vk_account\x18& \x01(\v2).turnable.service.v1.AddVkAccountResponseH\x00R\faddVkAccountB\t\n" +
 	"\apayload*a\n" +
 	"\fInstanceType\x12\x1d\n" +
 	"\x19INSTANCE_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
@@ -5913,7 +6061,7 @@ func file_pkg_service_proto_service_proto_rawDescGZIP() []byte {
 }
 
 var file_pkg_service_proto_service_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_pkg_service_proto_service_proto_msgTypes = make([]protoimpl.MessageInfo, 78)
+var file_pkg_service_proto_service_proto_msgTypes = make([]protoimpl.MessageInfo, 80)
 var file_pkg_service_proto_service_proto_goTypes = []any{
 	(InstanceType)(0),                      // 0: turnable.service.v1.InstanceType
 	(InstanceEventType)(0),                 // 1: turnable.service.v1.InstanceEventType
@@ -5992,11 +6140,13 @@ var file_pkg_service_proto_service_proto_goTypes = []any{
 	(*ListFlagsResponse)(nil),              // 74: turnable.service.v1.ListFlagsResponse
 	(*SetFlagRequest)(nil),                 // 75: turnable.service.v1.SetFlagRequest
 	(*SetFlagResponse)(nil),                // 76: turnable.service.v1.SetFlagResponse
-	(*ErrorResponse)(nil),                  // 77: turnable.service.v1.ErrorResponse
-	(*Request)(nil),                        // 78: turnable.service.v1.Request
-	(*Response)(nil),                       // 79: turnable.service.v1.Response
-	nil,                                    // 80: turnable.service.v1.AccessInfo.OverridesEntry
-	nil,                                    // 81: turnable.service.v1.GetStatsResponse.CollectedEntry
+	(*AddVkAccountRequest)(nil),            // 77: turnable.service.v1.AddVkAccountRequest
+	(*AddVkAccountResponse)(nil),           // 78: turnable.service.v1.AddVkAccountResponse
+	(*ErrorResponse)(nil),                  // 79: turnable.service.v1.ErrorResponse
+	(*Request)(nil),                        // 80: turnable.service.v1.Request
+	(*Response)(nil),                       // 81: turnable.service.v1.Response
+	nil,                                    // 82: turnable.service.v1.AccessInfo.OverridesEntry
+	nil,                                    // 83: turnable.service.v1.GetStatsResponse.CollectedEntry
 }
 var file_pkg_service_proto_service_proto_depIdxs = []int32{
 	0,  // 0: turnable.service.v1.InstanceInfo.type:type_name -> turnable.service.v1.InstanceType
@@ -6008,7 +6158,7 @@ var file_pkg_service_proto_service_proto_depIdxs = []int32{
 	29, // 6: turnable.service.v1.GetProviderResponse.provider:type_name -> turnable.service.v1.ProviderInfo
 	29, // 7: turnable.service.v1.ListProvidersResponse.providers:type_name -> turnable.service.v1.ProviderInfo
 	43, // 8: turnable.service.v1.RouteInfo.name_multiple:type_name -> turnable.service.v1.NameMultipleInfo
-	80, // 9: turnable.service.v1.AccessInfo.overrides:type_name -> turnable.service.v1.AccessInfo.OverridesEntry
+	82, // 9: turnable.service.v1.AccessInfo.overrides:type_name -> turnable.service.v1.AccessInfo.OverridesEntry
 	44, // 10: turnable.service.v1.ServerAccessInfo.access:type_name -> turnable.service.v1.AccessInfo
 	44, // 11: turnable.service.v1.UserInfo.routes:type_name -> turnable.service.v1.AccessInfo
 	45, // 12: turnable.service.v1.UserInfo.servers:type_name -> turnable.service.v1.ServerAccessInfo
@@ -6022,7 +6172,7 @@ var file_pkg_service_proto_service_proto_depIdxs = []int32{
 	61, // 20: turnable.service.v1.ServerTotals.usage:type_name -> turnable.service.v1.Usage
 	64, // 21: turnable.service.v1.GetStatsResponse.totals:type_name -> turnable.service.v1.ServerTotals
 	62, // 22: turnable.service.v1.GetStatsResponse.users:type_name -> turnable.service.v1.UserStats
-	81, // 23: turnable.service.v1.GetStatsResponse.collected:type_name -> turnable.service.v1.GetStatsResponse.CollectedEntry
+	83, // 23: turnable.service.v1.GetStatsResponse.collected:type_name -> turnable.service.v1.GetStatsResponse.CollectedEntry
 	63, // 24: turnable.service.v1.ListSessionsResponse.sessions:type_name -> turnable.service.v1.SessionStats
 	3,  // 25: turnable.service.v1.SessionEvent.event_type:type_name -> turnable.service.v1.SessionEventType
 	61, // 26: turnable.service.v1.SessionEvent.usage:type_name -> turnable.service.v1.Usage
@@ -6054,43 +6204,45 @@ var file_pkg_service_proto_service_proto_depIdxs = []int32{
 	32, // 52: turnable.service.v1.Request.update_provider:type_name -> turnable.service.v1.UpdateProviderRequest
 	73, // 53: turnable.service.v1.Request.list_flags:type_name -> turnable.service.v1.ListFlagsRequest
 	75, // 54: turnable.service.v1.Request.set_flag:type_name -> turnable.service.v1.SetFlagRequest
-	12, // 55: turnable.service.v1.Response.start_server:type_name -> turnable.service.v1.StartServerResponse
-	14, // 56: turnable.service.v1.Response.start_client:type_name -> turnable.service.v1.StartClientResponse
-	16, // 57: turnable.service.v1.Response.stop_instance:type_name -> turnable.service.v1.StopInstanceResponse
-	22, // 58: turnable.service.v1.Response.list_instances:type_name -> turnable.service.v1.ListInstancesResponse
-	7,  // 59: turnable.service.v1.Response.log_record:type_name -> turnable.service.v1.LogRecord
-	77, // 60: turnable.service.v1.Response.error:type_name -> turnable.service.v1.ErrorResponse
-	24, // 61: turnable.service.v1.Response.validate_server_config:type_name -> turnable.service.v1.ValidateServerConfigResponse
-	26, // 62: turnable.service.v1.Response.validate_client_config:type_name -> turnable.service.v1.ValidateClientConfigResponse
-	28, // 63: turnable.service.v1.Response.convert_client_config:type_name -> turnable.service.v1.ConvertClientConfigResponse
-	60, // 64: turnable.service.v1.Response.get_instance:type_name -> turnable.service.v1.GetInstanceResponse
-	5,  // 65: turnable.service.v1.Response.instance_event:type_name -> turnable.service.v1.InstanceEvent
-	31, // 66: turnable.service.v1.Response.add_provider:type_name -> turnable.service.v1.AddProviderResponse
-	35, // 67: turnable.service.v1.Response.get_provider:type_name -> turnable.service.v1.GetProviderResponse
-	37, // 68: turnable.service.v1.Response.list_providers:type_name -> turnable.service.v1.ListProvidersResponse
-	39, // 69: turnable.service.v1.Response.delete_provider:type_name -> turnable.service.v1.DeleteProviderResponse
-	41, // 70: turnable.service.v1.Response.validate_provider_config:type_name -> turnable.service.v1.ValidateProviderConfigResponse
-	48, // 71: turnable.service.v1.Response.add_provider_route:type_name -> turnable.service.v1.AddProviderRouteResponse
-	50, // 72: turnable.service.v1.Response.delete_provider_route:type_name -> turnable.service.v1.DeleteProviderRouteResponse
-	52, // 73: turnable.service.v1.Response.list_provider_routes:type_name -> turnable.service.v1.ListProviderRoutesResponse
-	54, // 74: turnable.service.v1.Response.add_provider_user:type_name -> turnable.service.v1.AddProviderUserResponse
-	56, // 75: turnable.service.v1.Response.delete_provider_user:type_name -> turnable.service.v1.DeleteProviderUserResponse
-	58, // 76: turnable.service.v1.Response.list_provider_users:type_name -> turnable.service.v1.ListProviderUsersResponse
-	66, // 77: turnable.service.v1.Response.get_stats:type_name -> turnable.service.v1.GetStatsResponse
-	68, // 78: turnable.service.v1.Response.list_sessions:type_name -> turnable.service.v1.ListSessionsResponse
-	70, // 79: turnable.service.v1.Response.kick:type_name -> turnable.service.v1.KickResponse
-	71, // 80: turnable.service.v1.Response.session_event:type_name -> turnable.service.v1.SessionEvent
-	18, // 81: turnable.service.v1.Response.restart_instance:type_name -> turnable.service.v1.RestartInstanceResponse
-	20, // 82: turnable.service.v1.Response.update_instance:type_name -> turnable.service.v1.UpdateInstanceResponse
-	33, // 83: turnable.service.v1.Response.update_provider:type_name -> turnable.service.v1.UpdateProviderResponse
-	74, // 84: turnable.service.v1.Response.list_flags:type_name -> turnable.service.v1.ListFlagsResponse
-	76, // 85: turnable.service.v1.Response.set_flag:type_name -> turnable.service.v1.SetFlagResponse
-	61, // 86: turnable.service.v1.GetStatsResponse.CollectedEntry.value:type_name -> turnable.service.v1.Usage
-	87, // [87:87] is the sub-list for method output_type
-	87, // [87:87] is the sub-list for method input_type
-	87, // [87:87] is the sub-list for extension type_name
-	87, // [87:87] is the sub-list for extension extendee
-	0,  // [0:87] is the sub-list for field type_name
+	77, // 55: turnable.service.v1.Request.add_vk_account:type_name -> turnable.service.v1.AddVkAccountRequest
+	12, // 56: turnable.service.v1.Response.start_server:type_name -> turnable.service.v1.StartServerResponse
+	14, // 57: turnable.service.v1.Response.start_client:type_name -> turnable.service.v1.StartClientResponse
+	16, // 58: turnable.service.v1.Response.stop_instance:type_name -> turnable.service.v1.StopInstanceResponse
+	22, // 59: turnable.service.v1.Response.list_instances:type_name -> turnable.service.v1.ListInstancesResponse
+	7,  // 60: turnable.service.v1.Response.log_record:type_name -> turnable.service.v1.LogRecord
+	79, // 61: turnable.service.v1.Response.error:type_name -> turnable.service.v1.ErrorResponse
+	24, // 62: turnable.service.v1.Response.validate_server_config:type_name -> turnable.service.v1.ValidateServerConfigResponse
+	26, // 63: turnable.service.v1.Response.validate_client_config:type_name -> turnable.service.v1.ValidateClientConfigResponse
+	28, // 64: turnable.service.v1.Response.convert_client_config:type_name -> turnable.service.v1.ConvertClientConfigResponse
+	60, // 65: turnable.service.v1.Response.get_instance:type_name -> turnable.service.v1.GetInstanceResponse
+	5,  // 66: turnable.service.v1.Response.instance_event:type_name -> turnable.service.v1.InstanceEvent
+	31, // 67: turnable.service.v1.Response.add_provider:type_name -> turnable.service.v1.AddProviderResponse
+	35, // 68: turnable.service.v1.Response.get_provider:type_name -> turnable.service.v1.GetProviderResponse
+	37, // 69: turnable.service.v1.Response.list_providers:type_name -> turnable.service.v1.ListProvidersResponse
+	39, // 70: turnable.service.v1.Response.delete_provider:type_name -> turnable.service.v1.DeleteProviderResponse
+	41, // 71: turnable.service.v1.Response.validate_provider_config:type_name -> turnable.service.v1.ValidateProviderConfigResponse
+	48, // 72: turnable.service.v1.Response.add_provider_route:type_name -> turnable.service.v1.AddProviderRouteResponse
+	50, // 73: turnable.service.v1.Response.delete_provider_route:type_name -> turnable.service.v1.DeleteProviderRouteResponse
+	52, // 74: turnable.service.v1.Response.list_provider_routes:type_name -> turnable.service.v1.ListProviderRoutesResponse
+	54, // 75: turnable.service.v1.Response.add_provider_user:type_name -> turnable.service.v1.AddProviderUserResponse
+	56, // 76: turnable.service.v1.Response.delete_provider_user:type_name -> turnable.service.v1.DeleteProviderUserResponse
+	58, // 77: turnable.service.v1.Response.list_provider_users:type_name -> turnable.service.v1.ListProviderUsersResponse
+	66, // 78: turnable.service.v1.Response.get_stats:type_name -> turnable.service.v1.GetStatsResponse
+	68, // 79: turnable.service.v1.Response.list_sessions:type_name -> turnable.service.v1.ListSessionsResponse
+	70, // 80: turnable.service.v1.Response.kick:type_name -> turnable.service.v1.KickResponse
+	71, // 81: turnable.service.v1.Response.session_event:type_name -> turnable.service.v1.SessionEvent
+	18, // 82: turnable.service.v1.Response.restart_instance:type_name -> turnable.service.v1.RestartInstanceResponse
+	20, // 83: turnable.service.v1.Response.update_instance:type_name -> turnable.service.v1.UpdateInstanceResponse
+	33, // 84: turnable.service.v1.Response.update_provider:type_name -> turnable.service.v1.UpdateProviderResponse
+	74, // 85: turnable.service.v1.Response.list_flags:type_name -> turnable.service.v1.ListFlagsResponse
+	76, // 86: turnable.service.v1.Response.set_flag:type_name -> turnable.service.v1.SetFlagResponse
+	78, // 87: turnable.service.v1.Response.add_vk_account:type_name -> turnable.service.v1.AddVkAccountResponse
+	61, // 88: turnable.service.v1.GetStatsResponse.CollectedEntry.value:type_name -> turnable.service.v1.Usage
+	89, // [89:89] is the sub-list for method output_type
+	89, // [89:89] is the sub-list for method input_type
+	89, // [89:89] is the sub-list for extension type_name
+	89, // [89:89] is the sub-list for extension extendee
+	0,  // [0:89] is the sub-list for field type_name
 }
 
 func init() { file_pkg_service_proto_service_proto_init() }
@@ -6102,7 +6254,7 @@ func file_pkg_service_proto_service_proto_init() {
 	file_pkg_service_proto_service_proto_msgTypes[15].OneofWrappers = []any{}
 	file_pkg_service_proto_service_proto_msgTypes[28].OneofWrappers = []any{}
 	file_pkg_service_proto_service_proto_msgTypes[61].OneofWrappers = []any{}
-	file_pkg_service_proto_service_proto_msgTypes[74].OneofWrappers = []any{
+	file_pkg_service_proto_service_proto_msgTypes[76].OneofWrappers = []any{
 		(*Request_StartServer)(nil),
 		(*Request_StartClient)(nil),
 		(*Request_StopInstance)(nil),
@@ -6130,8 +6282,9 @@ func file_pkg_service_proto_service_proto_init() {
 		(*Request_UpdateProvider)(nil),
 		(*Request_ListFlags)(nil),
 		(*Request_SetFlag)(nil),
+		(*Request_AddVkAccount)(nil),
 	}
-	file_pkg_service_proto_service_proto_msgTypes[75].OneofWrappers = []any{
+	file_pkg_service_proto_service_proto_msgTypes[77].OneofWrappers = []any{
 		(*Response_StartServer)(nil),
 		(*Response_StartClient)(nil),
 		(*Response_StopInstance)(nil),
@@ -6163,6 +6316,7 @@ func file_pkg_service_proto_service_proto_init() {
 		(*Response_UpdateProvider)(nil),
 		(*Response_ListFlags)(nil),
 		(*Response_SetFlag)(nil),
+		(*Response_AddVkAccount)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -6170,7 +6324,7 @@ func file_pkg_service_proto_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_service_proto_service_proto_rawDesc), len(file_pkg_service_proto_service_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   78,
+			NumMessages:   80,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

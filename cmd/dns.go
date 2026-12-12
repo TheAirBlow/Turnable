@@ -11,7 +11,7 @@ import (
 func newCacheDNSCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cache-dns",
-		Short: "Warms up the DNS cache",
+		Short: "Warm up the DNS cache",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cacheDNSMain()
 		},

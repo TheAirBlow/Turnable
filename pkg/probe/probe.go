@@ -1,3 +1,4 @@
+// Package probe checks which services are reachable under whitelists.
 package probe
 
 import (
@@ -137,7 +138,7 @@ func New(timeout time.Duration, parallel int) *Prober {
 	}
 }
 
-// ParseFile reads services from "<name> <url1> [url2...]" lines, where the name may be quoted and # starts a comment
+// ParseFile reads services from lines of a name followed by URLs
 func ParseFile(path string) ([]Service, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -191,7 +192,7 @@ func (p *Prober) probeAll(ctx context.Context, urls []string) []URLResult {
 	return results
 }
 
-// ProbeURL probes every IPv4 address of a target's host, with a GET request unless it has a turn: or sfu: prefix
+// ProbeURL probes every IPv4 address of a target's host
 func (p *Prober) ProbeURL(ctx context.Context, raw string) URLResult {
 	if target, ok := strings.CutPrefix(raw, turnPrefix); ok {
 		return p.probeSTUN(ctx, raw, target, turnDefaultPort, turnRequests)

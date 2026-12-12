@@ -1,35 +1,45 @@
+// Package direct relays raw datagrams through platform peers straight to a UDP gateway.
 package direct
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/config/providers"
 	"github.com/theairblow/turnable/pkg/connection"
-	platformpkg "github.com/theairblow/turnable/pkg/platform"
+	"github.com/theairblow/turnable/pkg/peer"
+	"github.com/theairblow/turnable/pkg/platform"
 )
 
-// Handler establishes a direct raw UDP connection to a gateway
+// Client timings
+const (
+	dialTimeout    = 10 * time.Second
+	peerCheckEvery = time.Second
+)
+
+// Handler relays raw datagrams through platform peers straight to a UDP gateway
 type Handler struct {
-	running atomic.Bool // the handler is connected
+	running atomic.Bool
 
-	cancel          context.CancelFunc      // cancels the current session
-	peerConn        *connection.PeerConn    // peer aggregator
-	clientConfig    *config.ClientTarget    // config being connected with
-	reconnecting    atomic.Bool             // a full reconnect is running
-	reconnectMu     sync.Mutex              // serializes session setup
-	stateMu         sync.RWMutex            // guards the client state
-	reconnectCtx    context.Context         // lifetime context for reconnects
-	reconnectCancel context.CancelFunc      // cancels reconnectCtx
-	events          *connection.EventStream // connectivity events for the caller
+	mu        sync.RWMutex
+	target    *config.ClientTarget
+	plat      platform.Session
+	peers     []peer.Peer
+	next      int
+	incoming  chan []byte
+	ctx       context.Context
+	cancel    context.CancelFunc
+	events    *connection.EventStream
+	reconnect atomic.Bool
 
-	log *slog.Logger // logger
+	log *slog.Logger
 }
 
 // SetLogger changes the slog logger instance
@@ -40,134 +50,214 @@ func (D *Handler) SetLogger(log *slog.Logger) {
 	D.log = log
 }
 
-// ID returns the unique ID of this handler
-func (D *Handler) ID() string { return "direct" }
+// logger returns the configured logger or the default one
+func (D *Handler) logger() *slog.Logger {
+	if D.log == nil {
+		return slog.Default()
+	}
+	return D.log
+}
 
-// Start starts the server listener
-func (D *Handler) Start(_ string, _ *config.ServerConfig, _ providers.Provider) error {
+// ID returns the unique ID of this handler
+func (D *Handler) ID() string { return config.TypeDirect }
+
+// Start is unsupported, direct mode has no server
+func (D *Handler) Start(string, *config.ServerConfig, providers.Provider) error {
 	return errors.New("direct handler does not support server mode")
 }
 
-// Stop stops the server listener
+// Stop is unsupported, direct mode has no server
 func (D *Handler) Stop() error {
 	return errors.New("direct handler does not support server mode")
 }
 
-// AcceptClients accepts and emits new authenticated server clients
-func (D *Handler) AcceptClients(_ context.Context) (<-chan connection.ServerClient, error) {
+// AcceptClients is unsupported, direct mode has no server
+func (D *Handler) AcceptClients(context.Context) (<-chan connection.ServerClient, error) {
 	return nil, errors.New("direct handler does not support server mode")
 }
 
-// Connect connects to a remote server, returning a channel of connectivity transitions
-func (D *Handler) Connect(cfg *config.ClientTarget) (<-chan connection.ConnectEvent, error) {
+// Connect opens the platform and keeps the configured number of peers to the gateway
+func (D *Handler) Connect(target *config.ClientTarget) (<-chan connection.ConnectEvent, error) {
 	if !D.running.CompareAndSwap(false, true) {
-		return nil, errors.New("already running")
+		return nil, errors.New("already connected")
 	}
-	if D.log == nil {
-		D.log = slog.Default()
-	}
+	D.ctx, D.cancel = context.WithCancel(context.Background())
+	D.target = target
+	D.events = connection.NewEventStream()
+	D.incoming = make(chan []byte, 1024)
 
-	success := false
-	defer func() {
-		if !success {
-			D.running.Store(false)
-		}
-	}()
-
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
-
-	if cfg.Type != config.TypeDirect {
-		return nil, fmt.Errorf("invalid type: %s (must be direct)", cfg.Type)
-	}
-
-	D.log.Warn("using a direct connection is dangerous, please reconsider!")
-
-	reconnectCtx, reconnectCancel := context.WithCancel(context.Background())
-	events := connection.NewEventStream()
-	D.stateMu.Lock()
-	D.clientConfig = cfg
-	D.reconnectCtx = reconnectCtx
-	D.reconnectCancel = reconnectCancel
-	D.events = events
-	D.stateMu.Unlock()
-
-	connection.RunReconnectLoop(reconnectCtx, D.log, &D.reconnecting, events, "initial connect", cfg.Server.Fallback.Retries, D.connectSession)
-
-	success = true
-	return events.Chan(), nil
+	connection.RunReconnectLoop(D.ctx, D.logger(), &D.reconnect, D.events, "initial connect", target.Server.Fallback.Retries, D.open)
+	return D.events.Chan(), nil
 }
 
-// OpenChannel opens a new logical data channel
-func (D *Handler) OpenChannel(_ byte) (net.Conn, error) {
-	if !D.running.Load() {
-		return nil, errors.New("not running")
+// open authorizes with the platform and starts maintaining peers
+func (D *Handler) open() error {
+	handler, err := platform.NewHandler(D.target.Entry)
+	if err != nil {
+		return err
 	}
-	if D.reconnecting.Load() {
-		return nil, connection.ErrReconnecting
+	handler.SetLogger(D.logger())
+	plat, err := handler.Open(D.ctx, platform.OpenRequest{Gateway: D.target.Server.Gateway, Cloak: D.target.Server.Cloak})
+	if err != nil {
+		return err
 	}
-	D.stateMu.RLock()
-	peerConn := D.peerConn
-	D.stateMu.RUnlock()
-	if peerConn == nil {
-		return nil, errors.New("direct: no active connection")
+	if connection.QuitAfterAuth() {
+		D.logger().Info("quit_after_auth set, quitting...")
+		os.Exit(0)
 	}
-	return peerConn, nil
-}
 
-// Disconnect gracefully tears down all peer connections
-func (D *Handler) Disconnect() error {
-	if !D.running.CompareAndSwap(true, false) {
-		return nil
+	if err := D.addPeer(plat); err != nil {
+		_ = plat.Close()
+		return err
 	}
-	D.stateMu.Lock()
-	cancel := D.cancel
-	peerConn := D.peerConn
-	reconnectCancel := D.reconnectCancel
-	events := D.events
-	D.cancel = nil
-	D.peerConn = nil
-	D.reconnectCtx = nil
-	D.reconnectCancel = nil
-	D.clientConfig = nil
-	D.events = nil
-	D.stateMu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	if reconnectCancel != nil {
-		reconnectCancel()
-	}
-	if events != nil {
-		events.Close()
-	}
-	if peerConn != nil {
-		return peerConn.Close()
-	}
+	D.mu.Lock()
+	D.plat = plat
+	D.mu.Unlock()
+	go D.maintain(plat)
 	return nil
 }
 
-// Close forcibly closes the connection
-func (D *Handler) Close() error {
-	return D.Disconnect()
+// addPeer dials a peer and starts reading from it
+func (D *Handler) addPeer(plat platform.Session) error {
+	ctx, cancel := context.WithTimeout(D.ctx, dialTimeout)
+	defer cancel()
+	p, err := plat.Dial(ctx)
+	if err != nil {
+		return err
+	}
+	D.mu.Lock()
+	D.peers = append(D.peers, p)
+	D.mu.Unlock()
+	go D.read(p)
+	return nil
 }
 
-// directWatchPlatform watches platform signaling events
-func directWatchPlatform(ctx context.Context, events <-chan platformpkg.Event, log *slog.Logger) {
+// read forwards a peer's packets to the channel and drops the peer once it fails
+func (D *Handler) read(p peer.Peer) {
+	buf := make([]byte, 65536)
+	for {
+		n, err := p.ReadPacket(buf)
+		if err != nil {
+			D.mu.Lock()
+			for i, cur := range D.peers {
+				if cur == p {
+					D.peers = append(D.peers[:i], D.peers[i+1:]...)
+					break
+				}
+			}
+			D.mu.Unlock()
+			return
+		}
+		select {
+		case D.incoming <- append([]byte(nil), buf[:n]...):
+		default:
+		}
+	}
+}
+
+// maintain tops the peer count up to the configured number
+func (D *Handler) maintain(plat platform.Session) {
+	want := D.target.Entry.Peers()
+	if max := plat.MaxPeers(); max > 0 && want > max {
+		want = max
+	}
+	ticker := time.NewTicker(peerCheckEvery)
+	defer ticker.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-D.ctx.Done():
 			return
-		case event, ok := <-events:
-			if !ok {
-				log.Debug("direct signaling monitor stopped: event stream closed")
-				return
-			}
-			if event.Type == platformpkg.EventCallEnded {
-				log.Debug("direct signaling reported call ended", "metadata", event.Metadata)
+		case <-ticker.C:
+		}
+		D.mu.RLock()
+		have := len(D.peers)
+		D.mu.RUnlock()
+		if have < want {
+			if err := D.addPeer(plat); err != nil {
+				D.logger().Warn("failed to add peer", "error", err)
 			}
 		}
 	}
 }
+
+// OpenChannel returns a datagram conn spreading writes across every peer
+func (D *Handler) OpenChannel(byte) (net.Conn, error) {
+	if !D.running.Load() {
+		return nil, connection.ErrReconnecting
+	}
+	return &channel{h: D}, nil
+}
+
+// Disconnect closes every peer and stops reconnecting
+func (D *Handler) Disconnect() error { return D.Close() }
+
+// Close closes every peer and stops reconnecting
+func (D *Handler) Close() error {
+	if !D.running.CompareAndSwap(true, false) {
+		return nil
+	}
+	D.cancel()
+	D.mu.Lock()
+	peers, plat := D.peers, D.plat
+	D.peers, D.plat = nil, nil
+	D.mu.Unlock()
+	for _, p := range peers {
+		_ = p.Close()
+	}
+	if plat != nil {
+		_ = plat.Close()
+	}
+	D.events.Close()
+	return nil
+}
+
+// channel is the local side of a direct relay, one datagram per Read and Write
+type channel struct {
+	h      *Handler
+	closed atomic.Bool
+}
+
+// Read returns the next packet from any peer
+func (c *channel) Read(b []byte) (int, error) {
+	select {
+	case pkt := <-c.h.incoming:
+		return copy(b, pkt), nil
+	case <-c.h.ctx.Done():
+		return 0, net.ErrClosed
+	}
+}
+
+// Write sends a packet on the next peer in turn
+func (c *channel) Write(b []byte) (int, error) {
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	c.h.mu.Lock()
+	if len(c.h.peers) == 0 {
+		c.h.mu.Unlock()
+		return len(b), nil
+	}
+	p := c.h.peers[c.h.next%len(c.h.peers)]
+	c.h.next++
+	c.h.mu.Unlock()
+	_, err := p.WritePacket(b)
+	return len(b), err
+}
+
+// Close stops writes on this channel
+func (c *channel) Close() error { c.closed.Store(true); return nil }
+
+// LocalAddr returns nil, the channel has no address
+func (c *channel) LocalAddr() net.Addr { return nil }
+
+// RemoteAddr returns nil, the channel has no address
+func (c *channel) RemoteAddr() net.Addr { return nil }
+
+// SetDeadline does nothing
+func (c *channel) SetDeadline(time.Time) error { return nil }
+
+// SetReadDeadline does nothing
+func (c *channel) SetReadDeadline(time.Time) error { return nil }
+
+// SetWriteDeadline does nothing
+func (c *channel) SetWriteDeadline(time.Time) error { return nil }

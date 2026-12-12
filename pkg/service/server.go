@@ -1,6 +1,8 @@
+// Package service runs and controls Turnable instances over an encrypted management protocol.
 package service
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,6 +22,7 @@ import (
 	"github.com/theairblow/turnable/pkg/config/providers"
 	"github.com/theairblow/turnable/pkg/engine"
 	"github.com/theairblow/turnable/pkg/flags"
+	"github.com/theairblow/turnable/pkg/platform/vk"
 	pb "github.com/theairblow/turnable/pkg/service/proto"
 )
 
@@ -72,52 +75,20 @@ const providersDir = "providers"
 const usageDir = "usage"
 
 const (
-	maxConnections    = 256              // service client connections accepted at once
-	usageSaveInterval = 30 * time.Second // how often uncollected usage is written to disk
-	retryMinDelay     = 2 * time.Second  // first delay before restarting a failed autostart instance
-	retryMaxDelay     = 60 * time.Second // upper bound of the restart delay
-	persistDirMode    = 0o700            // persist directory permissions
-	persistFileMode   = 0o600            // persisted file permissions, records can hold keys and tokens
+	maxConnections      = 256              // service client connections accepted at once
+	usageSaveInterval   = 30 * time.Second // how often uncollected usage is written to disk
+	retryMinDelay       = 2 * time.Second  // first delay before restarting a failed autostart instance
+	retryMaxDelay       = 60 * time.Second // upper bound of the restart delay
+	persistDirMode      = 0o700            // persist directory permissions
+	persistSubdir       = "service"        // service state directory inside the data directory
+	persistFileMode     = 0o600            // persisted file permissions, records can hold keys and tokens
+	addVKAccountTimeout = 30 * time.Second // how long AddVkAccount waits on VK before failing
 )
 
 // persistUsageRecord is the on-disk representation of uncollected usage
 type persistUsageRecord struct {
 	Token uint64                  `json:"token"` // Token of the latest collected batch
 	Usage map[string]engine.Usage `json:"usage"` // Usage by user UUID
-}
-
-// writeFileAtomic replaces a file so readers never see a partial write
-func writeFileAtomic(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), persistDirMode); err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(persistFileMode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-
-	return os.Rename(tmp.Name(), path)
 }
 
 // persistProviderRecord is the on-disk representation of a persisted provider
@@ -185,6 +156,15 @@ func NewServer(cfg *config.ServiceConfig) (*Server, error) {
 		}
 	}
 
+	var persistDir string
+	if cfg.Persist {
+		dataDir := common.DataDir()
+		if dataDir == "" {
+			return nil, errors.New("persist requires a data directory, set the data_path flag")
+		}
+		persistDir = filepath.Join(dataDir, persistSubdir)
+	}
+
 	relay := newLogRelayHandler(slog.Default().Handler())
 	common.SetLogHandler(relay)
 
@@ -196,7 +176,7 @@ func NewServer(cfg *config.ServiceConfig) (*Server, error) {
 		keyPair:    kp,
 		keys:       keys,
 		cfg:        *cfg,
-		persistDir: cfg.PersistDir,
+		persistDir: persistDir,
 		conns:      make(map[*clientConn]struct{}),
 		throttle:   newThrottle(),
 	}, nil
@@ -209,11 +189,6 @@ func (s *Server) SetLogger(log *slog.Logger) {
 	}
 
 	s.log = log
-}
-
-// SetPersistDir overrides the persistence directory
-func (s *Server) SetPersistDir(dir string) {
-	s.persistDir = dir
 }
 
 // Start starts the service server and restores persisted instances
@@ -431,7 +406,7 @@ func resolveServerID(provided string) string {
 	return "main"
 }
 
-// retriesPtr converts an optional protobuf int32 into the *int instanceSpec and config.ClientConfig.Switcher expect
+// retriesPtr converts an optional protobuf retry count to *int
 func retriesPtr(v *int32) *int {
 	if v == nil {
 		return nil
@@ -556,7 +531,7 @@ func (s *Server) startClient(req *pb.StartClientRequest) (string, error) {
 	return id, s.addInstance(inst, true)
 }
 
-// addInstance registers and persists an instance, then starts it asynchronously unless start is false
+// addInstance registers and saves an instance, then starts it in the background if start is set
 func (s *Server) addInstance(inst *Instance, start bool) error {
 	s.mu.Lock()
 	if _, exists := s.instances[inst.ID]; exists {
@@ -640,7 +615,7 @@ func (s *Server) setInstanceStatus(inst *Instance, status pb.InstanceStatus, eve
 	s.emitEvent(inst, event)
 }
 
-// failInstance marks a live instance as failed, broadcasts the event and schedules a retry for autostart instances
+// failInstance marks an instance failed and schedules a retry when it autostarts
 func (s *Server) failInstance(inst *Instance) {
 	if inst.Stopped() {
 		return
@@ -670,12 +645,11 @@ func (s *Server) retryInstance(inst *Instance, attempt int32) {
 }
 
 var (
-	errInstanceReplaced = errors.New("instance was replaced")
-	errNotRunning       = errors.New("service is not running")
+	errInstanceReplaced = errors.New("instance was replaced")  // the instance was replaced while waiting
+	errNotRunning       = errors.New("service is not running") // the service is shutting down
 )
 
-// replaceInstance swaps an instance for a freshly built one with the same ID and starts it, unless the old one was stopped and revive is not set.
-// expect, when set, must still be the registered instance, mutate may change the spec the replacement is built from.
+// replaceInstance rebuilds and starts an instance under the same ID unless it was stopped
 func (s *Server) replaceInstance(id string, expect *Instance, attempt int32, mutate func(*instanceSpec), revive bool) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -814,7 +788,7 @@ func (s *Server) emitEvent(inst *Instance, event pb.InstanceEventType) {
 	})
 }
 
-// stopInstance stops an instance and removes it, or only stops it and keeps it listed when keep is set
+// stopInstance stops an instance, removing it unless keep is set
 func (s *Server) stopInstance(id string, keep bool) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -917,7 +891,7 @@ func (s *Server) savePersisted(inst *Instance) error {
 		return fmt.Errorf("marshal record: %w", err)
 	}
 
-	return writeFileAtomic(filepath.Join(s.persistDir, inst.ID+".json"), data)
+	return common.WriteFileAtomic(filepath.Join(s.persistDir, inst.ID+".json"), data, persistFileMode)
 }
 
 // deletePersisted removes a persisted instance record from disk
@@ -942,7 +916,7 @@ func (s *Server) saveUsage(inst *Instance) {
 		return
 	}
 
-	if err := writeFileAtomic(filepath.Join(s.persistDir, usageDir, inst.ID+".json"), data); err != nil {
+	if err := common.WriteFileAtomic(filepath.Join(s.persistDir, usageDir, inst.ID+".json"), data, persistFileMode); err != nil {
 		s.log.Warn("persist: failed to write usage", "id", inst.ID, "error", err)
 	}
 }
@@ -1026,7 +1000,7 @@ func (s *Server) saveProvider(mp *ManagedProvider) error {
 		return fmt.Errorf("marshal provider record: %w", err)
 	}
 
-	return writeFileAtomic(filepath.Join(s.persistDir, providersDir, mp.UUID+".json"), data)
+	return common.WriteFileAtomic(filepath.Join(s.persistDir, providersDir, mp.UUID+".json"), data, persistFileMode)
 }
 
 // deletePersistedProvider removes a persisted provider record from disk
@@ -1267,7 +1241,7 @@ func (c *clientConn) send(resp *pb.Response) bool {
 	}
 }
 
-// writeLoop sends queued responses to the client until the connection ends, then flushes what is left
+// writeLoop sends queued responses until the connection ends
 func (c *clientConn) writeLoop() {
 	defer c.nc.Close()
 	defer close(c.done)
@@ -1305,7 +1279,7 @@ func (c *clientConn) sendLog(rec *pb.LogRecord) {
 	}
 }
 
-// sendInstanceEvent enqueues an InstanceEvent, waiting a bounded time for queue space so state changes aren't dropped
+// sendInstanceEvent queues an event, waiting briefly for space so state changes are not lost
 func (c *clientConn) sendInstanceEvent(event *pb.InstanceEvent) {
 	timer := time.NewTimer(eventSendTimeout)
 	defer timer.Stop()
@@ -1406,6 +1380,21 @@ func (c *clientConn) dispatch(req *pb.Request) (*pb.Response, error) {
 		}
 
 		return &pb.Response{Payload: &pb.Response_SetFlag{SetFlag: resp}}, nil
+	case *pb.Request_AddVkAccount:
+		resp := &pb.AddVkAccountResponse{}
+		ctx, cancel := context.WithTimeout(context.Background(), addVKAccountTimeout)
+		acct, err := vk.AddAccountFromCookie(ctx, p.AddVkAccount.Cookie)
+		cancel()
+		if err != nil {
+			c.svc.log.Warn("failed to add vk account", "remote", c.remote, "error", err)
+			resp.Error = err.Error()
+		} else {
+			resp.AccountId = acct.ID
+			resp.Name = acct.Name
+			c.svc.log.Info("added vk account", "remote", c.remote, "account", acct.ID, "name", acct.Name)
+		}
+
+		return &pb.Response{Payload: &pb.Response_AddVkAccount{AddVkAccount: resp}}, nil
 	case *pb.Request_ListInstances:
 		c.svc.log.Debug("listed instances", "remote", c.remote)
 		return &pb.Response{Payload: &pb.Response_ListInstances{ListInstances: &pb.ListInstancesResponse{

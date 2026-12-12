@@ -309,7 +309,7 @@ func (s *TurnableServer) User(uuid string) (UserStats, bool) {
 	return t.userStats(uuid, u), true
 }
 
-// CollectUsage returns what each user moved since the previous call and resets the counters, idle users are left out
+// CollectUsage returns and resets each active user's traffic since the last call
 func (s *TurnableServer) CollectUsage() map[string]Usage {
 	t := s.tr
 	t.mu.Lock()
@@ -373,7 +373,7 @@ func (s *TurnableServer) KickSession(id string) int {
 	return len(victims)
 }
 
-// Subscribe streams tunnel events until cancel is called, a subscriber that falls behind misses events
+// Subscribe streams tunnel events until cancel is called, dropping them for slow readers
 func (s *TurnableServer) Subscribe(buffer int) (<-chan Event, func()) {
 	t := s.tr
 	c := make(chan Event, max(buffer, 1))
@@ -393,7 +393,7 @@ func (s *TurnableServer) Subscribe(buffer int) (<-chan Event, func()) {
 	}
 }
 
-// PendingUsage returns what each user moved since the last collect without resetting the counters, idle users are left out
+// PendingUsage returns each active user's traffic since the last collect without resetting it
 func (s *TurnableServer) PendingUsage() map[string]Usage {
 	t := s.tr
 	t.mu.Lock()

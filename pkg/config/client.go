@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 
@@ -35,9 +36,7 @@ type ClientServer struct {
 	Platforms PlatformMap `json:"platforms"`         // Ways of reaching the server by entry ID, in declaration order
 	PubKey    string      `json:"pub_key,omitempty"` // Public key of the server
 	Gateway   string      `json:"gateway"`           // Gateway's IP and port
-	Proto     string      `json:"proto,omitempty"`   // Protocol to use
-	Cloak     string      `json:"cloak,omitempty"`   // Cloak method
-	Mask      string      `json:"mask,omitempty"`    // Outer record masking
+	Cloak     string      `json:"cloak,omitempty"`   // Cloak applied to every peer, none when empty
 	Fallback  Fallback    `json:"fallback"`          // Platform retry and fallback behavior
 }
 
@@ -49,19 +48,9 @@ type Fallback struct {
 
 // ClientRoute represents one tunnel route
 type ClientRoute struct {
-	Socket    string `json:"socket"`              // Socket protocol to use
-	Transport string `json:"transport,omitempty"` // Transport protocol to use, mpath when empty
-	PortHint  int    `json:"port_hint,omitempty"` // Local port to listen on, 0 for none
-	Name      string `json:"name,omitempty"`      // Display name
-}
-
-// TransportID returns the transport protocol, defaulting to mpath
-func (r ClientRoute) TransportID() string {
-	if r.Transport == "" {
-		return "mpath"
-	}
-
-	return r.Transport
+	Socket   string `json:"socket"`              // Socket protocol to use
+	PortHint int    `json:"port_hint,omitempty"` // Local port to listen on, 0 for none
+	Name     string `json:"name,omitempty"`      // Display name
 }
 
 // ConnType returns the connection type
@@ -76,6 +65,11 @@ func (c ClientConfig) ConnType() string {
 // RouteIDs returns the route IDs in session order
 func (c ClientConfig) RouteIDs() []string {
 	return sortedKeys(c.Routes)
+}
+
+// ServerIDs returns the server IDs in session order
+func (c ClientConfig) ServerIDs() []string {
+	return sortedKeys(c.Servers)
 }
 
 // ParseClientConfig parses a client config from JSON or a turnable:// URL
@@ -178,8 +172,6 @@ func (c ClientConfig) Validate() error {
 // validateRoutes checks every route and their combination
 func (c ClientConfig) validateRoutes(connType string) error {
 	ids := c.RouteIDs()
-	mpath := c.Routes[ids[0]].TransportID() == "mpath"
-
 	for _, id := range ids {
 		route := c.Routes[id]
 		if common.IsNullOrWhiteSpace(id) {
@@ -192,19 +184,6 @@ func (c ClientConfig) validateRoutes(connType string) error {
 			return fmt.Errorf("route %s: invalid socket %q (must be tcp or udp)", id, route.Socket)
 		}
 
-		transport := route.TransportID()
-		if (transport == "mpath") != mpath {
-			return fmt.Errorf("route %s: transport %q cannot be mixed with mpath routes in one session", id, transport)
-		}
-
-		if transport != "mpath" && !common.TransportsHolder.Exists(transport) {
-			return fmt.Errorf("route %s: invalid transport: %s", id, transport)
-		}
-
-		if route.Socket == "tcp" && transport == "none" {
-			return fmt.Errorf("route %s: transport is required for tcp to work reliably", id)
-		}
-
 		if route.PortHint < 0 || route.PortHint > 65535 {
 			return fmt.Errorf("route %s: invalid port hint: %d", id, route.PortHint)
 		}
@@ -212,8 +191,8 @@ func (c ClientConfig) validateRoutes(connType string) error {
 
 	if connType == TypeDirect {
 		route := c.Routes[ids[0]]
-		if len(ids) != 1 || route.Socket != "udp" || route.TransportID() != "none" {
-			return errors.New("there must only be one route with socket=udp and transport=none")
+		if len(ids) != 1 || route.Socket != "udp" {
+			return errors.New("there must only be one route with socket=udp")
 		}
 	}
 
@@ -239,34 +218,16 @@ func (c ClientConfig) validateServer(id string, s ClientServer, connType string)
 	}
 
 	if connType == TypeRelay {
-		if !common.ProtocolsHolder.Exists(s.Proto) {
-			return fmt.Errorf("invalid protocol: %s", s.Proto)
-		}
-
 		if err := ValidatePubKey(s.PubKey); err != nil {
 			return err
 		}
-
-		switch s.Mask {
-		case "", "on", "off":
-		default:
-			return fmt.Errorf("invalid mask: %s (must be on or off)", s.Mask)
-		}
 	}
 
-	mpath := c.Routes[c.RouteIDs()[0]].TransportID() == "mpath"
-	for _, entryID := range s.Platforms.IDs() {
-		entry, _ := s.Platforms.Get(entryID)
-		if err := entry.Validate(); err != nil {
-			return fmt.Errorf("platform %s: %w", entryID, err)
-		}
-
-		if connType == TypeRelay && entry.Encryption == "" && !mpath {
-			return fmt.Errorf("platform %s: encryption is required with legacy route transports", entryID)
-		}
+	if s.Cloak != "" && !common.CloaksHolder.Exists(s.Cloak) {
+		return fmt.Errorf("invalid cloak: %s", s.Cloak)
 	}
 
-	return nil
+	return validateEntries(s.Platforms)
 }
 
 // Choice identifies one server and platform entry a client may connect through
@@ -281,12 +242,14 @@ func (c ClientConfig) Entry(choice Choice) PlatformEntry {
 	return entry
 }
 
-// Choices lists every server and platform entry the config offers, servers alphabetically and
-// each server's platforms in declaration order
+// Choices lists every data platform of every server in declaration order
 func (c ClientConfig) Choices() []Choice {
 	var out []Choice
 	for _, serverID := range sortedKeys(c.Servers) {
 		for _, entryID := range c.Servers[serverID].Platforms.IDs() {
+			if entry, _ := c.Servers[serverID].Platforms.Get(entryID); entry.SignalingOnly {
+				continue
+			}
 			out = append(out, Choice{ServerID: serverID, EntryID: entryID})
 		}
 	}
@@ -312,11 +275,15 @@ type ClientTarget struct {
 	Name     string        // Display name
 }
 
-// platformsByPriority returns a server's platform entry IDs ordered by descending Priority, ties
-// broken by declaration order, or shuffled when the server's Fallback.RandomizeOrder is set
+// platformsByPriority orders a server's data platforms by priority, highest first
 func (c ClientConfig) platformsByPriority(serverID string) []string {
 	server := c.Servers[serverID]
 	ids := server.Platforms.IDs()
+
+	ids = slices.DeleteFunc(ids, func(id string) bool {
+		entry, _ := server.Platforms.Get(id)
+		return entry.SignalingOnly
+	})
 
 	priority := func(id string) int {
 		entry, _ := server.Platforms.Get(id)
@@ -339,8 +306,7 @@ func (c ClientConfig) platformsByPriority(serverID string) []string {
 	return ids
 }
 
-// choicesByPriority is Choices filtered to serverFilter (when not empty), each server's platforms
-// ordered by platformsByPriority instead of plain declaration order
+// choicesByPriority lists choices by priority, limited to one server when serverFilter is set
 func (c ClientConfig) choicesByPriority(serverFilter string) []Choice {
 	var out []Choice
 	for _, serverID := range sortedKeys(c.Servers) {
@@ -355,12 +321,7 @@ func (c ClientConfig) choicesByPriority(serverFilter string) []Choice {
 	return out
 }
 
-// PlatformSpec builds the ordered list of choices a client should try for a server/platform
-// selection. spec is a comma-separated list of platform entry IDs, tried in that exact order; an
-// empty spec, or "@" in the list, is replaced by every other matching choice ordered by priority
-// (see platformsByPriority) - so plain IDs let the user force some platforms ahead of or behind
-// the rest, while leaving them out entirely means only those IDs are ever tried. serverID narrows
-// the candidates to one server, empty matches any.
+// PlatformSpec orders platforms to try from a comma-separated list, @ standing for the rest
 func (c ClientConfig) PlatformSpec(serverID, spec string) ([]Choice, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
@@ -458,10 +419,7 @@ func (c ClientConfig) ResolveChoice(choice Choice) (*ClientTarget, error) {
 	return target, nil
 }
 
-// Switcher resolves the first target to connect through from spec (see PlatformSpec) plus a
-// function that picks the next one once the current target exhausts its retries, cycling through
-// the same order forever. With forcePlatform the first choice is kept forever instead.
-// retriesOverride, when not nil, replaces every resolved target's Server.Fallback.Retries.
+// Switcher returns the first target and a function picking the next when retries run out
 func (c ClientConfig) Switcher(serverID, spec string, forcePlatform bool, retriesOverride *int) (first *ClientTarget, next func(exhausted *ClientTarget) (*ClientTarget, error), err error) {
 	order, err := c.PlatformSpec(serverID, spec)
 	if err != nil {
@@ -493,16 +451,6 @@ func (c ClientConfig) Switcher(serverID, spec string, forcePlatform bool, retrie
 		idx = (idx + 1) % len(order)
 		return resolve(order[idx])
 	}, nil
-}
-
-// MpathRoutes reports whether the session runs over mpath
-func (t *ClientTarget) MpathRoutes() bool {
-	return t.Routes[0].TransportID() == "mpath"
-}
-
-// MaskEnabled reports whether the outer DTLS/SRTP encryption is replaced by masking
-func (t *ClientTarget) MaskEnabled() bool {
-	return t.MpathRoutes() && t.Server.Mask != "off"
 }
 
 // PortHints returns the local port hint of every route, moving duplicates to the next free port
