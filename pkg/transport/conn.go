@@ -242,6 +242,11 @@ func (c *Conn) flush(now time.Time) time.Duration {
 		}
 		c.sendPacket(p, now, true)
 	}
+	if !c.hasData() {
+		for _, p := range c.paths {
+			p.markAppLimited()
+		}
+	}
 
 	if c.ackPending > 0 {
 		if c.ackPending >= 2 || !now.Before(c.ackDue) {
@@ -480,7 +485,7 @@ func (c *Conn) transmit(p *path, now time.Time, frames []frame) {
 		return
 	}
 
-	sp := &sentPacket{pn: pn, path: p, pathSeq: p.nextSeq, sentAt: now, size: len(buf), frames: keep, delivered: p.delivered, deliveredTime: p.deliveredTime}
+	sp := &sentPacket{pn: pn, path: p, pathSeq: p.nextSeq, sentAt: now, size: len(buf), frames: keep, delivered: p.delivered, deliveredTime: p.deliveredTime, appLimited: p.appLimited != 0}
 	if len(p.sent) == 0 {
 		// an idle path restarts its rate sample clock so idle time is not counted as slow delivery
 		sp.deliveredTime = now

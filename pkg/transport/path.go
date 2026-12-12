@@ -22,6 +22,7 @@ const (
 	bwWindowRounds  = 10   // round trips the max bandwidth sample is kept for
 	startupGain     = 2.0  // pacing and window gain while searching for the path's capacity
 	lossBackoff     = 0.15 // per-round loss rate treated as congestion rather than random loss
+	minRoundLoss    = 2    // lost packets a round needs before its loss rate counts
 	maxBurst        = 4    // packets a path may send back to back before pacing applies
 )
 
@@ -34,6 +35,7 @@ type path struct {
 
 	srtt, rttvar, latest, minRTT time.Duration
 	minRTTAt                     time.Time
+	nextMinRTT                   time.Duration // lowest sample since minRTTAt, becomes minRTT once the window expires
 	hasRTT                       bool
 
 	inflight int
@@ -46,11 +48,13 @@ type path struct {
 	fullBw        float64   // bandwidth at the last startup growth check
 	fullBwRounds  int       // rounds without 25% growth during startup
 	slowCwnd      int       // window during startup, grows with every acked byte
+	appLimited    int64     // delivered count until which samples are app-limited, 0 when not
 
 	roundStart  time.Time
 	roundAcked  int
 	roundLost   int
-	lostTotal   int // packets declared lost over the path lifetime
+	roundIdle   bool // the round carried app-limited samples
+	lostTotal   int  // packets declared lost over the path lifetime
 	cycleIdx    int
 	cycleAt     time.Time
 	pacerNext   time.Time // earliest time the next packet may leave
@@ -74,6 +78,7 @@ type sentPacket struct {
 	size          int
 	delivered     int64     // path's delivered count when sent, for rate samples
 	deliveredTime time.Time // path's deliveredTime when sent
+	appLimited    bool      // sent while the sender had nothing more to send
 	frames        []frame   // frames to resend when lost
 	done          bool      // acknowledged or declared lost
 }
@@ -98,8 +103,11 @@ func (p *path) onRTT(sample, ackDelay time.Duration, now time.Time) {
 	if sample <= 0 {
 		return
 	}
+	if p.nextMinRTT == 0 || sample < p.nextMinRTT {
+		p.nextMinRTT = sample
+	}
 	if !p.hasRTT || sample < p.minRTT || now.Sub(p.minRTTAt) > minRTTWindow {
-		p.minRTT, p.minRTTAt = sample, now
+		p.minRTT, p.minRTTAt, p.nextMinRTT = p.nextMinRTT, now, 0
 	}
 	if sample-ackDelay >= p.minRTT {
 		sample -= ackDelay
@@ -200,6 +208,12 @@ func (p *path) onAcked(sp *sentPacket, now time.Time) {
 	p.delivered += int64(sp.size)
 	p.deliveredTime = now
 	p.roundAcked++
+	if p.appLimited != 0 && p.delivered > p.appLimited {
+		p.appLimited = 0
+	}
+	if sp.appLimited {
+		p.roundIdle = true
+	}
 	if p.startup {
 		p.slowCwnd = min(p.slowCwnd+sp.size, maxCwnd)
 	}
@@ -210,11 +224,16 @@ func (p *path) onAcked(sp *sentPacket, now time.Time) {
 			sample = min(sample, limit)
 		}
 		window := max(time.Duration(bwWindowRounds)*p.srtt, time.Second)
-		if sample >= p.bw || now.Sub(p.bwAt) > window {
+		if sample >= p.bw || (!sp.appLimited && now.Sub(p.bwAt) > window) {
 			p.bw, p.bwAt = sample, now
 		}
 	}
 	p.endRound(now)
+}
+
+// markAppLimited flags the samples of what is in flight as app-limited, since the sender ran out of data
+func (p *path) markAppLimited() {
+	p.appLimited = max(p.delivered+int64(p.inflight), 1)
 }
 
 // onLost counts a lost packet toward this round's loss rate
@@ -230,13 +249,13 @@ func (p *path) endRound(now time.Time) {
 		return
 	}
 	total := p.roundAcked + p.roundLost
-	if total > 0 && float64(p.roundLost)/float64(total) > lossBackoff {
+	if p.roundLost >= minRoundLoss && float64(p.roundLost)/float64(total) > lossBackoff {
 		p.bw *= 0.8
 		p.bwAt = now
 		p.startup = false
 	}
 
-	if p.startup && p.bw > 0 {
+	if p.startup && p.bw > 0 && !p.roundIdle {
 		if p.bw >= 1.25*p.fullBw {
 			p.fullBw, p.fullBwRounds = p.bw, 0
 		} else if p.fullBwRounds++; p.fullBwRounds >= 3 {
@@ -251,7 +270,7 @@ func (p *path) endRound(now time.Time) {
 		p.cycleIdx = (p.cycleIdx + 1) % len(gainCycle)
 		p.cycleAt = now
 	}
-	p.roundStart, p.roundAcked, p.roundLost = now, 0, 0
+	p.roundStart, p.roundAcked, p.roundLost, p.roundIdle = now, 0, 0, false
 }
 
 // onPTO shrinks the estimates after the path went silent

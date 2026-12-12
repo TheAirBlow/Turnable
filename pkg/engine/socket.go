@@ -16,8 +16,12 @@ import (
 	"github.com/theairblow/turnable/pkg/config/providers"
 )
 
-// udpIdleTimeout is the duration of inactivity after which a UDP connection is torn down
-const udpIdleTimeout = 60 * time.Second
+// Socket tuning
+const (
+	udpIdleTimeout = 60 * time.Second // inactivity after which a UDP connection is torn down
+	tcpNotSentMax  = 32 << 10         // unsent bytes the kernel queues per TCP socket, so backpressure reaches the app early
+	tcpReadBuffer  = 256 << 10        // receive buffer per TCP socket, so the app cannot push far ahead of the tunnel
+)
 
 // AcceptedClient is a local client connection accepted from a tunnel
 type AcceptedClient struct {
@@ -60,6 +64,7 @@ func (S *SocketHandler) Connect(ctx context.Context, route *providers.Route) (ne
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to %s route: %w", route.Socket, err)
 	}
+	S.tuneTCP(conn)
 
 	go func() {
 		<-ctx.Done()
@@ -67,6 +72,20 @@ func (S *SocketHandler) Connect(ctx context.Context, route *providers.Route) (ne
 	}()
 
 	return conn, nil
+}
+
+// tuneTCP keeps kernel buffering on a local TCP socket small so its queue does not add latency
+func (S *SocketHandler) tuneTCP(conn net.Conn) {
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		return
+	}
+	if err := tcp.SetReadBuffer(tcpReadBuffer); err != nil {
+		S.log.Debug("failed to set tcp read buffer", "error", err)
+	}
+	if err := setNotSentLowat(tcp, tcpNotSentMax); err != nil {
+		S.log.Debug("failed to set tcp notsent lowat", "error", err)
+	}
 }
 
 // acceptTCP starts a TCP listener and yields each accepted connection as a stream
@@ -104,6 +123,7 @@ func (S *SocketHandler) acceptTCP(ctx context.Context, listenAddr string) (<-cha
 				continue
 			}
 
+			S.tuneTCP(conn)
 			select {
 			case <-ctx.Done():
 				_ = conn.Close()

@@ -1,9 +1,6 @@
 # Turnable &nbsp;·&nbsp; [🇷🇺 RU](README_RU.md)
 Turnable is a VPN core that tunnels TCP/UDP traffic through [TURN](https://en.wikipedia.org/wiki/Traversal_Using_Relays_around_NAT) servers provided by platforms like VKontakte. Traffic is authenticated, multiplexed, and spread across multiple peer connections, with pluggable cloaks to mask and disguise it. An [SFU](https://bloggeek.me/webrtcglossary/sfu/) mode that would disguise traffic as a screencast is planned but not implemented yet. The entire codebase is modular and can be freely extended to add new features or support more platforms.
 
-> [!CAUTION]
-> This project is currently in a broken state due to VK's changes. I am working on completely redoing the architecture to better fit the current realities and allow for fallback options.
-
 > [!NOTE]
 > We recommend using [Frostbite](https://github.com/TheAirBlow/Frostbite) for managing the server.
 
@@ -141,4 +138,6 @@ Check out the [ci.yml](https://github.com/TheAirBlow/Turnable/blob/main/.github/
 - [vk-turn-proxy](https://github.com/cacggghp/vk-turn-proxy) - original project, on which Turnable is partially based on.
 
 ## License
-[GNU General Public License v2.0](https://github.com/TheAirBlow/Turnable/blob/main/LICENCE)
+[PolyForm Noncommercial License 1.0.0](https://github.com/TheAirBlow/Turnable/blob/main/LICENSE)
+
+Personal and other noncommercial use is free. Commercial use needs my approval, so reach me out through [Telegram](https://t.me/theairblow) to discuss a partnership.

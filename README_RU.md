@@ -1,9 +1,6 @@
 # Turnable &nbsp;·&nbsp; [🇺🇸 EN](README.md)
 Turnable - это VPN ядро, которое туннелирует TCP/UDP трафик через [TURN](https://en.wikipedia.org/wiki/Traversal_Using_Relays_around_NAT) серверы платформ вроде ВКонтакте. Трафик аутентифицируется, мультиплексируется и распределяется по нескольким peer соединениям, а подключаемые методы маскировки позволяют его скрывать. Режим через [SFU](https://bloggeek.me/webrtcglossary/sfu/), который маскировал бы трафик под трансляцию экрана, запланирован, но пока не реализован. Весь код модульный и легко расширяется для добавления новых функций или поддержки новых платформ.
 
-> [!CAUTION]
-> Данный проект сейчас находится в нерабочем состоянии из-за изменений на стороне ВК. Я работаю над новой архитектурой, которая будет больше подходить под текущие реалии и будет иметь резервные опции.
-
 > [!NOTE]
 > Рекомендуем использовать [Frostbite](https://github.com/TheAirBlow/Frostbite) для управления сервером.
 
@@ -141,4 +138,6 @@ go build -o turnable ./cmd
 - [vk-turn-proxy](https://github.com/cacggghp/vk-turn-proxy) - оригинальный проект, на котором частично основан Turnable.
 
 ## Лицензия
-[GNU General Public License v2.0](https://github.com/TheAirBlow/Turnable/blob/main/LICENCE)
+[PolyForm Noncommercial License 1.0.0](https://github.com/TheAirBlow/Turnable/blob/main/LICENSE)
+
+Личное и другое некоммерческое использование бесплатно. Для коммерческого использования нужно моё разрешение, отпиши в [Telegram](https://t.me/theairblow) чтобы обсудить сотрудничество.
