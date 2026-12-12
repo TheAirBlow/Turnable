@@ -146,13 +146,13 @@ func clientMain(opts *clientOptions) error {
 		return nil
 	}
 
-	target, nextTarget, err := cfg.Switcher(opts.server, opts.platform, opts.forcePlatform, opts.retries)
+	switcher, target, err := cfg.Switcher(opts.server, opts.platform, opts.forcePlatform, opts.retries)
 	if err != nil {
 		return err
 	}
 
 	client := engine.NewSwitchingClient(target, func(exhausted *config.ClientTarget) (*config.ClientTarget, error) {
-		next, err := nextTarget(exhausted)
+		next, err := switcher.Next(exhausted)
 		if err == nil {
 			slog.Warn("platform ran out of retries, switching", "from_server", exhausted.ServerID, "from_platform", exhausted.EntryID, "to_server", next.ServerID, "to_platform", next.EntryID)
 		}

@@ -138,6 +138,4 @@ Check out the [ci.yml](https://github.com/TheAirBlow/Turnable/blob/main/.github/
 - [vk-turn-proxy](https://github.com/cacggghp/vk-turn-proxy) - original project, on which Turnable is partially based on.
 
 ## License
-[PolyForm Noncommercial License 1.0.0](https://github.com/TheAirBlow/Turnable/blob/main/LICENSE)
-
-Personal and other noncommercial use is free. Commercial use needs my approval, so reach me out through [Telegram](https://t.me/theairblow) to discuss a partnership.
+[PolyForm Noncommercial License 1.0.0](https://github.com/TheAirBlow/Turnable/blob/main/LICENSE). Personal and other noncommercial use is free. Commercial use needs my approval, so reach me out through [Telegram](https://t.me/theairblow) to discuss a partnership.

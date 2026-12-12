@@ -167,6 +167,10 @@ func (D *Handler) serveStreams(ctx context.Context, s *signal.Session, info *ses
 		if err != nil {
 			return
 		}
+		if st.Route() == routeControl {
+			go D.serveControl(ctx, st, s.Done(), info)
+			continue
+		}
 		if int(st.Route()) >= len(info.routes) {
 			_ = st.Close()
 			continue

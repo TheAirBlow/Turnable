@@ -20,10 +20,10 @@ import (
 type Instance struct {
 	ID            string                 // Unique instance ID
 	ProviderUUID  string                 // UUID of the provider this instance uses, servers only
-	metaMu        sync.RWMutex           // Guards name and autostart
+	metaMu        sync.RWMutex           // Guards name, autostart and config
 	name          string                 // Display name
 	autostart     bool                   // Auto-start on service boot, also retries failed starts
-	config        string                 // Raw config JSON
+	config        string                 // Raw config JSON, guarded by metaMu
 	listenAddrs   []string               // Listen addresses, clients only
 	serverID      string                 // Server ID in access rules, or the server a client connects to
 	platformID    string                 // Platform spec: comma separated IDs tried in order, "@" for the rest by priority (clients only)
@@ -72,13 +72,27 @@ func (i *Instance) setMeta(name string, autostart bool) {
 	i.name, i.autostart = name, autostart
 }
 
+// rawConfig returns the raw config
+func (i *Instance) rawConfig() string {
+	i.metaMu.RLock()
+	defer i.metaMu.RUnlock()
+	return i.config
+}
+
+// setRawConfig replaces the raw config
+func (i *Instance) setRawConfig(raw string) {
+	i.metaMu.Lock()
+	defer i.metaMu.Unlock()
+	i.config = raw
+}
+
 // spec returns the parameters this instance was built from
 func (i *Instance) spec() instanceSpec {
 	name, autostart := i.meta()
 	return instanceSpec{
 		id:            i.ID,
 		name:          name,
-		config:        i.config,
+		config:        i.rawConfig(),
 		autostart:     autostart,
 		providerUUID:  i.ProviderUUID,
 		listenAddrs:   i.listenAddrs,
@@ -247,7 +261,7 @@ func buildServerInstance(serverID string, rawConfig string, provider providers.P
 }
 
 // buildClientInstance creates a client from a config, switching platforms unless forcePlatform is set
-func buildClientInstance(rawConfig string, serverID, platformID string, forcePlatform bool, retries *int) (*engine.TurnableClient, error) {
+func buildClientInstance(rawConfig string, serverID, platformID string, forcePlatform bool, retries *int, onUpdate func(raw string)) (*engine.TurnableClient, error) {
 	cfg, err := config.ParseClientConfig([]byte(rawConfig))
 	if err != nil {
 		return nil, err
@@ -257,12 +271,24 @@ func buildClientInstance(rawConfig string, serverID, platformID string, forcePla
 		return nil, fmt.Errorf("validate client config: %w", err)
 	}
 
-	target, nextTarget, err := cfg.Switcher(serverID, platformID, forcePlatform, retries)
+	switcher, target, err := cfg.Switcher(serverID, platformID, forcePlatform, retries)
 	if err != nil {
 		return nil, err
 	}
 
-	return engine.NewSwitchingClient(target, nextTarget), nil
+	// An update keeps the form the config was given in
+	asURL := strings.HasPrefix(strings.TrimSpace(rawConfig), "turnable://")
+	switcher.OnChange(func(updated config.ClientConfig) {
+		if asURL {
+			if raw, err := updated.ToURL(); err == nil {
+				onUpdate(raw)
+			}
+		} else if raw, err := updated.ToJSON(false); err == nil {
+			onUpdate(string(raw))
+		}
+	})
+
+	return engine.NewSwitchingClient(target, switcher.Next), nil
 }
 
 // handleValidateServerConfig validates a server config

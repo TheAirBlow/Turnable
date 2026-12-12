@@ -138,6 +138,4 @@ go build -o turnable ./cmd
 - [vk-turn-proxy](https://github.com/cacggghp/vk-turn-proxy) - оригинальный проект, на котором частично основан Turnable.
 
 ## Лицензия
-[PolyForm Noncommercial License 1.0.0](https://github.com/TheAirBlow/Turnable/blob/main/LICENSE)
-
-Личное и другое некоммерческое использование бесплатно. Для коммерческого использования нужно моё разрешение, отпиши в [Telegram](https://t.me/theairblow) чтобы обсудить сотрудничество.
+[PolyForm Noncommercial License 1.0.0](https://github.com/TheAirBlow/Turnable/blob/main/LICENSE). Личное и другое некоммерческое использование бесплатно. Для коммерческого использования нужно моё разрешение, отпиши в [Telegram](https://t.me/theairblow) чтобы обсудить сотрудничество.

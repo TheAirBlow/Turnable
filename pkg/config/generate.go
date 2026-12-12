@@ -78,29 +78,15 @@ func (s *ServersConfig) GenerateClientConfig(provs map[string]providers.Provider
 			continue
 		}
 
-		clientServer := ClientServer{
-			Platforms: NewPlatformMap(),
-			PubKey:    srv.PubKey,
-			Gateway:   srv.GatewayAddr(),
-			Cloak:     srv.Cloak,
-			Fallback:  srv.Fallback,
-		}
-
-		for _, entryID := range entries {
-			base, _ := srv.Platforms.Get(entryID)
-			entry, err := base.WithOverride(user.Servers[serverID].Overrides[entryID])
-			if err != nil {
-				return nil, fmt.Errorf("server %s: platform %s: %w", serverID, entryID, err)
-			}
-
-			entry.Public = false
-			clientServer.Platforms.Set(entryID, entry)
+		clientServer, err := srv.clientServer(serverID, user, entries)
+		if err != nil {
+			return nil, err
 		}
 
 		for _, route := range wanted {
-			patched, err := route.WithOverride(user.Routes.Overrides[route.ID])
+			patched, err := patchRoute(route, user)
 			if err != nil {
-				return nil, fmt.Errorf("route %s: %w", route.ID, err)
+				return nil, err
 			}
 
 			if prev, seen := routes[route.ID]; seen && !reflect.DeepEqual(prev, patched) {
@@ -119,7 +105,7 @@ func (s *ServersConfig) GenerateClientConfig(provs map[string]providers.Provider
 	ordered := make([]providers.Route, 0, len(routes))
 	for _, id := range sortedKeys(routes) {
 		route := routes[id]
-		cfg.Routes[id] = ClientRoute{Socket: route.Socket, PortHint: route.PortHint, Name: route.Name.Singular}
+		cfg.Routes[id] = clientRoute(route)
 		ordered = append(ordered, route)
 	}
 
@@ -130,6 +116,45 @@ func (s *ServersConfig) GenerateClientConfig(provs map[string]providers.Provider
 	}
 
 	return cfg, nil
+}
+
+// clientServer builds the client view of this server for a user, over the entries they may use
+func (s ServerConfig) clientServer(serverID string, user *providers.User, entries []string) (ClientServer, error) {
+	out := ClientServer{
+		Platforms: NewPlatformMap(),
+		PubKey:    s.PubKey,
+		Gateway:   s.GatewayAddr(),
+		Cloak:     s.Cloak,
+		Fallback:  s.Fallback,
+	}
+
+	for _, entryID := range entries {
+		base, _ := s.Platforms.Get(entryID)
+		entry, err := base.WithOverride(user.Servers[serverID].Overrides[entryID])
+		if err != nil {
+			return out, fmt.Errorf("server %s: platform %s: %w", serverID, entryID, err)
+		}
+
+		entry.Public = false
+		out.Platforms.Set(entryID, entry)
+	}
+
+	return out, nil
+}
+
+// patchRoute applies the user's overrides to a route
+func patchRoute(route providers.Route, user *providers.User) (providers.Route, error) {
+	patched, err := route.WithOverride(user.Routes.Overrides[route.ID])
+	if err != nil {
+		return patched, fmt.Errorf("route %s: %w", route.ID, err)
+	}
+
+	return patched, nil
+}
+
+// clientRoute returns the client side settings of a route
+func clientRoute(route providers.Route) ClientRoute {
+	return ClientRoute{Socket: route.Socket, PortHint: route.PortHint, Name: route.Name.Singular}
 }
 
 // selectRoutes picks the requested routes from the accessible ones, or all of them

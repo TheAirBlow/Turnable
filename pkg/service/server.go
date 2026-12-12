@@ -450,7 +450,7 @@ func (s *Server) buildInstance(sp instanceSpec) (*Instance, error) {
 	}
 
 	if !sp.server {
-		cli, err := buildClientInstance(sp.config, sp.serverID, sp.platformID, sp.forcePlatform, sp.retries)
+		cli, err := buildClientInstance(sp.config, sp.serverID, sp.platformID, sp.forcePlatform, sp.retries, func(raw string) { s.clientConfigUpdated(inst, raw) })
 		if err != nil {
 			return nil, err
 		}
@@ -860,8 +860,19 @@ func (s *Server) getInstance(id string) *pb.GetInstanceResponse {
 
 	return &pb.GetInstanceResponse{
 		Info:        inst.Info(),
-		Config:      inst.config,
+		Config:      inst.rawConfig(),
 		ListenAddrs: inst.listenAddrs,
+	}
+}
+
+// clientConfigUpdated stores a config the server updated for a running client
+func (s *Server) clientConfigUpdated(inst *Instance, raw string) {
+	inst.setRawConfig(raw)
+	if s.persistDir == "" || inst.Stopped() {
+		return
+	}
+	if err := s.savePersisted(inst); err != nil {
+		s.log.Warn("persist: failed to save updated client config", "id", inst.ID, "error", err)
 	}
 }
 
@@ -872,7 +883,7 @@ func (s *Server) savePersisted(inst *Instance) error {
 		ID:            inst.ID,
 		Name:          name,
 		Autostart:     autostart,
-		Config:        inst.config,
+		Config:        inst.rawConfig(),
 		ListenAddrs:   inst.listenAddrs,
 		ProviderUUID:  inst.ProviderUUID,
 		ServerID:      inst.serverID,

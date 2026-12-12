@@ -71,7 +71,7 @@ func (D *Handler) reconnect(reason string) {
 	c.mu.RLock()
 	ctx, events, target := c.ctx, c.events, c.target
 	c.mu.RUnlock()
-	connection.RunReconnectLoop(ctx, D.logger(), &c.reconnect, events, reason, target.Server.Fallback.Retries, D.connectSession)
+	connection.RunReconnectLoop(ctx, D.logger(), &c.reconnect, events, reason, target.Retries(), D.connectSession)
 }
 
 // connectSession replaces the current session with a freshly established one
@@ -127,6 +127,9 @@ func (D *Handler) connectSession() error {
 	// The rest wait for the primary, then join concurrently as they come up
 	go D.joinDialed(ctx, cs, dials, want-1)
 	go D.maintainPeers(ctx, cs, target)
+	if target.Updated != nil {
+		go D.syncConfig(ctx, cs, target)
+	}
 	go D.reportPeers(ctx, cs)
 	D.logger().Info("first peer connected", "session", sess.ID, "wanted_peers", want)
 	return nil

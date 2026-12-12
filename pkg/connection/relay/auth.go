@@ -127,7 +127,7 @@ func (D *Handler) authorizeRoutes(user *providers.User, requested []authRoute) (
 	if len(requested) == 0 {
 		return nil, errors.New("authorization request has no routes")
 	}
-	if len(requested) > 256 {
+	if len(requested) >= int(routeControl) {
 		return nil, errors.New("too many routes requested")
 	}
 

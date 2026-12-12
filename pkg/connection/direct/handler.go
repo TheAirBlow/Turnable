@@ -86,7 +86,7 @@ func (D *Handler) Connect(target *config.ClientTarget) (<-chan connection.Connec
 	D.events = connection.NewEventStream()
 	D.incoming = make(chan []byte, 1024)
 
-	connection.RunReconnectLoop(D.ctx, D.logger(), &D.reconnect, D.events, "initial connect", target.Server.Fallback.Retries, D.open)
+	connection.RunReconnectLoop(D.ctx, D.logger(), &D.reconnect, D.events, "initial connect", target.Retries(), D.open)
 	return D.events.Chan(), nil
 }
 

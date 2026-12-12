@@ -73,6 +73,9 @@ It prints each layer's overhead, the largest datagram that fits, and the WireGua
 ## Signaling-Only Platforms
 A platform entry with `signaling_only` set never carries traffic. When another platform cannot finish its own signaling (for example, it needs a call made for this user), the client relays that platform's handshake to the server through a `signaling_only` entry, then connects through the original platform with the server's answer. No platform needs this yet.
 
+## Config Updates
+After connecting, a relay client sends the server a hash of its server entry and routes. If the hash differs from what the server would generate for that user, the server replies with the updated entry, and sends another whenever the user's config changes while they are connected (the server checks every 15 seconds). The client swaps it into its in-memory config and uses it from the next reconnect or platform switch. In service mode the instance's stored config is overwritten too, in the form it was given (`turnable://` URL or JSON), so it stays current even when the subscription URL is unreachable. The set of routes never changes this way, and servers without this feature are simply not synced.
+
 ## Runtime Flags
 Runtime flags are strongly typed switches read by name (e.g. `vk.managed_mode`), independent of the JSON config. They can come from three places, lowest priority first:
 - the flag's own default;

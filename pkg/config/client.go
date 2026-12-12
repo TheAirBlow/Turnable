@@ -261,6 +261,28 @@ type ClientTarget struct {
 	UserUUID string        // User's unique UUID
 	Routes   []TargetRoute // Routes in session order
 	Name     string        // Display name
+
+	RetriesOverride *int                                      // Replaces the server's fallback.retries when set
+	Updated         func(ClientUpdate) (*ClientTarget, error) // Applies an update from the server, nil when updates are not kept
+}
+
+// Retries returns the failed attempts allowed on one platform, -1 retrying forever
+func (t *ClientTarget) Retries() int {
+	if t.RetriesOverride != nil {
+		return *t.RetriesOverride
+	}
+
+	return t.Server.Fallback.Retries
+}
+
+// Update returns the update describing this target's server and routes
+func (t *ClientTarget) Update() ClientUpdate {
+	routes := make(map[string]ClientRoute, len(t.Routes))
+	for _, r := range t.Routes {
+		routes[r.ID] = r.ClientRoute
+	}
+
+	return ClientUpdate{Server: t.Server, Routes: routes, Name: t.Name}
 }
 
 // platformsByPriority orders a server's data platforms by priority, highest first
@@ -405,40 +427,6 @@ func (c ClientConfig) ResolveChoice(choice Choice) (*ClientTarget, error) {
 	}
 
 	return target, nil
-}
-
-// Switcher returns the first target and a function picking the next when retries run out
-func (c ClientConfig) Switcher(serverID, spec string, forcePlatform bool, retriesOverride *int) (first *ClientTarget, next func(exhausted *ClientTarget) (*ClientTarget, error), err error) {
-	order, err := c.PlatformSpec(serverID, spec)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	resolve := func(choice Choice) (*ClientTarget, error) {
-		target, err := c.ResolveChoice(choice)
-		if err != nil {
-			return nil, err
-		}
-		if retriesOverride != nil {
-			target.Server.Fallback.Retries = *retriesOverride
-		}
-		return target, nil
-	}
-
-	first, err = resolve(order[0])
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if forcePlatform {
-		return first, func(*ClientTarget) (*ClientTarget, error) { return first, nil }, nil
-	}
-
-	idx := 0
-	return first, func(*ClientTarget) (*ClientTarget, error) {
-		idx = (idx + 1) % len(order)
-		return resolve(order[idx])
-	}, nil
 }
 
 // PortHints returns the local port hint of every route, moving duplicates to the next free port

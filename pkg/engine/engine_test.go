@@ -12,12 +12,14 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/theairblow/turnable/pkg/cloak"
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/config/providers"
+	"github.com/theairblow/turnable/pkg/connection/relay"
 	_ "github.com/theairblow/turnable/pkg/init"
 	"github.com/theairblow/turnable/pkg/peer"
 	"github.com/theairblow/turnable/pkg/platform"
@@ -65,6 +67,7 @@ func init() {
 
 // staticProvider serves a fixed user and set of routes
 type staticProvider struct {
+	mu     sync.RWMutex
 	user   providers.User
 	routes map[string]providers.Route
 }
@@ -98,7 +101,9 @@ func (p *staticProvider) Stop() error { return nil }
 
 // GetRoute returns a route by ID
 func (p *staticProvider) GetRoute(id string) (*providers.Route, error) {
+	p.mu.RLock()
 	r, ok := p.routes[id]
+	p.mu.RUnlock()
 	if !ok {
 		return nil, errors.New("no such route")
 	}
@@ -116,6 +121,8 @@ func (p *staticProvider) GetUser(uuid string) (*providers.User, error) {
 
 // GetAllRoutes returns every route
 func (p *staticProvider) GetAllRoutes() []providers.Route {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	var out []providers.Route
 	for _, r := range p.routes {
 		out = append(out, r)
@@ -330,5 +337,99 @@ func TestMTUMatchesTransport(t *testing.T) {
 	runtime := turn.PeerMTU(1500, false, true) - signal.Overhead - transport.DatagramOverhead
 	if r.Datagram != runtime {
 		t.Fatalf("report says %d, transport allows %d", r.Datagram, runtime)
+	}
+}
+
+// setPortHint changes the port hint of a route
+func (p *staticProvider) setPortHint(id string, port int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	r := p.routes[id]
+	r.PortHint = port
+	p.routes[id] = r
+}
+
+// TestConfigUpdate checks that a client with a stale config gets the server's, and again after the server changes it
+func TestConfigUpdate(t *testing.T) {
+	tcpEcho, _ := echoServers(t)
+	dk, err := mlkem.GenerateKey768()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	userUUID := "6f1c2a8e-3b7d-4c9a-9e21-5d4f8b0a7c13"
+	t.Cleanup(func(prev time.Duration) func() { return func() { relay.ConfigCheckEvery = prev } }(relay.ConfigCheckEvery))
+	relay.ConfigCheckEvery = 250 * time.Millisecond
+	provider := &staticProvider{
+		user:   providers.User{UUID: userUUID},
+		routes: map[string]providers.Route{"tcp": {ID: "tcp", Target: tcpEcho, Socket: "tcp", Public: true, PortHint: 4000}},
+	}
+	platforms := config.NewPlatformMap()
+	platforms.Set("lo", config.PlatformEntry{Platform: "test.loopback", Public: true, Sections: config.Sections{"turn": json.RawMessage(`{"peers":1}`)}})
+
+	serverCfg := config.ServerConfig{
+		Provider:   "static",
+		Public:     true,
+		Platforms:  platforms,
+		PubKey:     base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes()),
+		PrivKey:    base64.StdEncoding.EncodeToString(dk.Bytes()),
+		ListenAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t, "udp"))),
+		Gateway:    "127.0.0.1",
+	}
+	server := NewTurnableServer("srv", &serverCfg, provider)
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Stop() })
+
+	servers := config.ServersConfig{Servers: map[string]config.ServerConfig{"srv": serverCfg}}
+	cfg, err := servers.GenerateClientConfig(map[string]providers.Provider{"static": provider}, userUUID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Routes["tcp"] = config.ClientRoute{Socket: "tcp", PortHint: 1}
+
+	// The hash has to survive the binary URL form clients are handed
+	url, err := cfg.ToURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = config.ParseClientConfig([]byte(url)); err != nil {
+		t.Fatal(err)
+	}
+
+	switcher, target, err := cfg.Switcher("", "", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := make(chan config.ClientConfig, 4)
+	switcher.OnChange(func(c config.ClientConfig) { changes <- c })
+
+	client := NewSwitchingClient(target, switcher.Next)
+	if err := client.Start([]string{"127.0.0.1:" + strconv.Itoa(freePort(t, "tcp"))}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Stop() })
+
+	waitHint := func(want int) {
+		t.Helper()
+		select {
+		case c := <-changes:
+			if got := c.Routes["tcp"].PortHint; got != want {
+				t.Fatalf("port hint is %d, want %d", got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no update with port hint %d", want)
+		}
+	}
+	waitHint(4000)
+
+	provider.setPortHint("tcp", 5000)
+	waitHint(5000)
+
+	select {
+	case <-changes:
+		t.Fatal("update sent for an unchanged config")
+	case <-time.After(4 * relay.ConfigCheckEvery):
 	}
 }
