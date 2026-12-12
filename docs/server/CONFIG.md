@@ -97,6 +97,7 @@ A server is reachable by a user when it is public or the user has an entry for i
 | `gateway`     | string  | TURN     | Public IP clients connect to. Port defaults to `listen_addr`. Required for TURN platforms. |
 | `provider`    | string  | Yes      | Provider ID to use for this server.                                          |
 | `cloak`       | string  | No       | Cloak for every peer connection. Must match the clients. See [Cloaks](../REFERENCE.md#cloaks). |
+| `grace`       | string  | No       | How long a session that lost every peer keeps its open TCP and UDP connections while it waits for the client to rejoin, as a duration such as `30s` or `5m`. Default `1m`. See [session recovery](../REFERENCE.md#session-recovery). |
 | `public`      | boolean | No       | Available to all users without being listed.                                 |
 | `fallback`    | object  | No       | Default `retries` and `randomize_order` for generated configs. See [client configuration](../client/CONFIG.md#retrying-and-switching-platforms). |
 
@@ -194,4 +195,5 @@ The format changed without a compatibility layer, old server files and client UR
 - Provider `routes` and `users` are objects keyed by ID instead of arrays. A route's `address` and `port` became `target`, and `local_port` became `port_hint`. Route `encryption` is gone, the server-wide `cloak` replaces it.
 - A user's `allowed_routes` became `routes.allowed`. The user fields `type`, `peers` and `forceturn` are gone. Set the peer count with `turn.peers` on the platform entry.
 - `proto` (server), `mask` (client), `encryption` (platform entry) and `transport` (route) are gone. Every session uses the multipath transport. Packets are authenticated but not encrypted, a cloak is what hides their contents.
+- Every peer now sets up its own encrypted channel before it authorizes or joins a session, so clients and servers older than this change cannot talk to each other. Update both.
 - Client URLs are now `turnable://` followed by a base64url blob of a binary config, and client JSON uses the structure shown in [client configuration](../client/CONFIG.md).

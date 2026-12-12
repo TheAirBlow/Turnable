@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config/providers"
+	"github.com/theairblow/turnable/pkg/signal"
 )
 
 // ServersConfig represents the configs of all servers and provides easy access to users and routes
@@ -29,6 +31,7 @@ type ServerConfig struct {
 	ListenAddr string      `json:"listen_addr"`       // Address to listen on, as IP:port
 	Gateway    string      `json:"gateway,omitempty"` // Address clients connect to, the port defaults to the listening port
 	Cloak      string      `json:"cloak,omitempty"`   // Cloak applied to every peer, none when empty
+	Grace      string      `json:"grace,omitempty"`   // How long a session that lost every peer waits for its client, a duration like 1m, 1m when empty
 	Fallback   Fallback    `json:"fallback"`          // Default platform retry and fallback behavior handed to clients, see ClientServer
 }
 
@@ -120,6 +123,18 @@ func (s ServerConfig) GatewayAddr() string {
 	return net.JoinHostPort(s.Gateway, port)
 }
 
+// GraceDuration returns how long a session without peers is kept for its client to come back
+func (s ServerConfig) GraceDuration() (time.Duration, error) {
+	if s.Grace == "" {
+		return signal.DefaultGrace, nil
+	}
+	d, err := time.ParseDuration(s.Grace)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid grace %q: want a positive duration like 1m", s.Grace)
+	}
+	return d, nil
+}
+
 // Validate validates the config
 func (s ServerConfig) Validate() error {
 	if s.ConnType() != TypeRelay {
@@ -149,6 +164,10 @@ func (s ServerConfig) Validate() error {
 	}
 
 	if err := validateRetries(s.Fallback.Retries); err != nil {
+		return err
+	}
+
+	if _, err := s.GraceDuration(); err != nil {
 		return err
 	}
 

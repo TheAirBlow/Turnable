@@ -26,7 +26,7 @@ VK provides two TURN servers with 10 connections per IP each, and caps each peer
 | Cloak     | Disguises the packets of each peer connection.                     |
 | Platform  | Authorizes with the platform and hands out peer connections.       |
 
-The handshake exchanges ML-KEM-768 keys. Every packet carries an AES-256-GCM tag. Contents are not encrypted, a cloak hides them. The transport estimates each peer's delivery rate and round-trip time, sends each packet where it will arrive earliest, and resends lost stream data on the best peer at the moment. Out-of-order datagrams wait briefly for the missing ones, so tunneled TCP does not see path reordering. A peer that stops answering is dropped and replaced.
+Every peer first exchanges ML-KEM-768 keys with the server, which gives it its own authenticated channel. Authorization, joining and resuming a session happen only over that channel. Every packet carries an AES-256-GCM tag. Contents are not encrypted, a cloak hides them. The transport estimates each peer's delivery rate and round-trip time, sends each packet where it will arrive earliest, and resends lost stream data on the best peer at the moment. Out-of-order datagrams wait briefly for the missing ones, so tunneled TCP does not see path reordering. A peer that stops answering is dropped and replaced.
 
 ## Cloaks
 | Cloak  | Description                                          |
@@ -69,6 +69,9 @@ It prints each layer's overhead, the largest datagram that fits, and the WireGua
 | `flags`                              | Lists runtime flags with their type, value and description.  |
 
 `client` accepts a `turnable://` URL, a [subscription](SUBSCRIPTIONS.md) URL, a JSON file or a file holding a URL. `--server list` and `--platform list` print the available choices. `probe` takes one service per line as `<name> <url...>`, or a `turn:` UDP check or a `tcp:` connect check.
+
+## Session Recovery
+When every peer connection of a relay session dies, the server keeps the session and its open TCP and UDP connections for the server's `grace` time (default 1 minute). The client keeps its side. After 15 seconds without a peer the client authorizes with the platform again and rejoins the same session with a new peer, proving it holds the session's secret over its own encrypted channel. Local connections carry on where they stopped, and data written in the meantime waits in the send buffers. A secondary peer can rejoin at any point during the grace time. If the server no longer holds the session (the grace time ran out or it restarted), it says so at once, and the client starts a new session and open connections are closed.
 
 ## Signaling-Only Platforms
 A platform entry with `signaling_only` set never carries traffic. When another platform cannot finish its own signaling (for example, it needs a call made for this user), the client relays that platform's handshake to the server through a `signaling_only` entry, then connects through the original platform with the server's answer. No platform needs this yet.

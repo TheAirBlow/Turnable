@@ -165,3 +165,81 @@ func TestLimitAnnounced(t *testing.T) {
 		}
 	}
 }
+
+// TestResumeAfterAllLinksLost checks a new peer can rejoin a session that lost every link, until its grace ends
+func TestResumeAfterAllLinksLost(t *testing.T) {
+	pub, priv := testKeys(t)
+	hub, _ := NewHub(priv, func(*Session, *Link, []byte) ([]byte, error) { return nil, nil }, nil)
+	hub.SetGrace(500 * time.Millisecond)
+	defer hub.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	c1, s1 := peer.NewSimPair("p1", peer.LinkProfile{}, peer.LinkProfile{}, 60)
+	go hub.Serve(s1)
+	sess, _, err := Dial(ctx, c1, pub, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := <-hub.Accepted()
+
+	_ = c1.Close()
+	_ = s1.Close()
+	time.Sleep(100 * time.Millisecond)
+	if len(server.Links()) != 0 {
+		t.Fatalf("server still has %d links", len(server.Links()))
+	}
+
+	c2, s2 := peer.NewSimPair("p2", peer.LinkProfile{}, peer.LinkProfile{}, 61)
+	go hub.Serve(s2)
+	if _, err := sess.Join(ctx, c2); err != nil {
+		t.Fatalf("join within the grace period: %v", err)
+	}
+	if len(server.Links()) != 1 {
+		t.Fatalf("server has %d links, expected 1", len(server.Links()))
+	}
+
+	_ = c2.Close()
+	_ = s2.Close()
+	select {
+	case <-server.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("session outlived its grace period")
+	}
+
+	c3, s3 := peer.NewSimPair("p3", peer.LinkProfile{}, peer.LinkProfile{}, 62)
+	go hub.Serve(s3)
+	if _, err := sess.Join(ctx, c3); !errors.Is(err, ErrUnknownSession) {
+		t.Fatalf("join after the grace period: got %v, want ErrUnknownSession", err)
+	}
+}
+
+// TestResumeRejectsWrongSecret checks a peer that does not hold the session secret cannot attach
+func TestResumeRejectsWrongSecret(t *testing.T) {
+	pub, priv := testKeys(t)
+	hub, _ := NewHub(priv, func(*Session, *Link, []byte) ([]byte, error) { return nil, nil }, nil)
+	defer hub.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	c1, s1 := peer.NewSimPair("p1", peer.LinkProfile{}, peer.LinkProfile{}, 70)
+	go hub.Serve(s1)
+	sess, _, err := Dial(ctx, c1, pub, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := <-hub.Accepted()
+
+	sess.secret = []byte("not the session secret")
+	c2, s2 := peer.NewSimPair("p2", peer.LinkProfile{}, peer.LinkProfile{}, 71)
+	go hub.Serve(s2)
+	var rej *RejectedError
+	if _, err := sess.Join(ctx, c2); !errors.As(err, &rej) {
+		t.Fatalf("expected a rejection, got %v", err)
+	}
+	if len(server.Links()) != 1 {
+		t.Fatalf("server has %d links, expected 1", len(server.Links()))
+	}
+}

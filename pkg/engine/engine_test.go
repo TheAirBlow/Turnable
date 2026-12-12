@@ -28,6 +28,29 @@ import (
 	"github.com/theairblow/turnable/pkg/transport"
 )
 
+// loopbackOutage lets a test cut the loopback platform off, like a dead call or a lost network
+var loopbackOutage struct {
+	mu    sync.Mutex
+	down  bool
+	peers []peer.Peer
+}
+
+// setLoopbackDown makes the loopback platform refuse new sessions and peers, and closes the peers it handed out
+func setLoopbackDown(down bool) {
+	loopbackOutage.mu.Lock()
+	defer loopbackOutage.mu.Unlock()
+	loopbackOutage.down = down
+	if down {
+		for _, p := range loopbackOutage.peers {
+			_ = p.Close()
+		}
+		loopbackOutage.peers = nil
+	}
+}
+
+// errLoopbackDown is returned while the loopback platform is cut off
+var errLoopbackDown = errors.New("loopback platform is down")
+
 // loopbackPlatform hands out plain UDP peers to the gateway, standing in for a TURN platform
 type loopbackPlatform struct{}
 
@@ -39,6 +62,11 @@ func (loopbackPlatform) SetLogger(*slog.Logger) {}
 
 // Open returns a session dialing the gateway directly
 func (loopbackPlatform) Open(_ context.Context, req platform.OpenRequest) (platform.Session, error) {
+	loopbackOutage.mu.Lock()
+	defer loopbackOutage.mu.Unlock()
+	if loopbackOutage.down {
+		return nil, errLoopbackDown
+	}
 	return loopbackSession{gateway: req.Gateway, cloak: req.Cloak}, nil
 }
 
@@ -51,7 +79,18 @@ func (s loopbackSession) Dial(ctx context.Context) (peer.Peer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return platform.Cloak(ctx, s.cloak, cloak.Client, p)
+	p, err = platform.Cloak(ctx, s.cloak, cloak.Client, p)
+	if err != nil {
+		return nil, err
+	}
+	loopbackOutage.mu.Lock()
+	defer loopbackOutage.mu.Unlock()
+	if loopbackOutage.down {
+		_ = p.Close()
+		return nil, errLoopbackDown
+	}
+	loopbackOutage.peers = append(loopbackOutage.peers, p)
+	return p, nil
 }
 
 // MaxPeers allows any number of peers
@@ -432,4 +471,108 @@ func TestConfigUpdate(t *testing.T) {
 		t.Fatal("update sent for an unchanged config")
 	case <-time.After(4 * relay.ConfigCheckEvery):
 	}
+}
+
+// TestSessionResume checks that a TCP connection survives every peer dying and the platform coming back later
+func TestSessionResume(t *testing.T) {
+	tcpEcho, _ := echoServers(t)
+	dk, err := mlkem.GenerateKey768()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes())
+
+	t.Cleanup(func(prev time.Duration) func() { return func() { relay.NoPathsTimeout = prev } }(relay.NoPathsTimeout))
+	relay.NoPathsTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { setLoopbackDown(false) })
+
+	userUUID := "6f1c2a8e-3b7d-4c9a-9e21-5d4f8b0a7c13"
+	provider := &staticProvider{
+		user:   providers.User{UUID: userUUID},
+		routes: map[string]providers.Route{"tcp": {ID: "tcp", Target: tcpEcho, Socket: "tcp", Public: true}},
+	}
+	entry := config.PlatformEntry{Platform: "test.loopback", Public: true, Sections: config.Sections{"turn": json.RawMessage(`{"peers":2}`)}}
+	platforms := config.NewPlatformMap()
+	platforms.Set("lo", entry)
+
+	serverCfg := &config.ServerConfig{
+		Provider:   "static",
+		Public:     true,
+		Platforms:  platforms,
+		PubKey:     pub,
+		PrivKey:    base64.StdEncoding.EncodeToString(dk.Bytes()),
+		ListenAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t, "udp"))),
+		Gateway:    "127.0.0.1",
+	}
+	server := NewTurnableServer("srv", serverCfg, provider)
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Stop() })
+
+	retries := -1
+	target := &config.ClientTarget{
+		Type:            config.TypeRelay,
+		ServerID:        "srv",
+		EntryID:         "lo",
+		Server:          config.ClientServer{Platforms: platforms, PubKey: pub, Gateway: serverCfg.GatewayAddr()},
+		Entry:           entry,
+		UserUUID:        userUUID,
+		RetriesOverride: &retries,
+		Routes:          []config.TargetRoute{{ID: "tcp", ClientRoute: config.ClientRoute{Socket: "tcp"}}},
+	}
+	local := net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t, "tcp")))
+	client := NewTurnableClient(target)
+	if err := client.Start([]string{local}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Stop() })
+
+	events := client.Events()
+	waitConnected := func() {
+		t.Helper()
+		timeout := time.After(30 * time.Second)
+		for {
+			select {
+			case ev, ok := <-events:
+				if !ok {
+					t.Fatal("client gave up reconnecting")
+				}
+				if ev.Connected {
+					return
+				}
+			case <-timeout:
+				t.Fatal("client never connected")
+			}
+		}
+	}
+	waitConnected()
+
+	conn, err := net.Dial("tcp", local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	echo := func(msg string) {
+		t.Helper()
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		if _, err := conn.Write([]byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, len(msg))
+		if _, err := io.ReadFull(conn, got); err != nil {
+			t.Fatalf("echo of %q: %v", msg, err)
+		}
+		if string(got) != msg {
+			t.Fatalf("got %q, want %q", got, msg)
+		}
+	}
+	echo("before the outage")
+
+	setLoopbackDown(true)
+	time.Sleep(2 * time.Second)
+	setLoopbackDown(false)
+	waitConnected()
+
+	echo("after the outage")
 }

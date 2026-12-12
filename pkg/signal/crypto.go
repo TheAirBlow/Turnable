@@ -3,10 +3,12 @@ package signal
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"sync"
+	"sync/atomic"
 )
 
 // DeriveTunnelMaterial derives a directional AES key and nonce prefix from a shared key
@@ -39,6 +41,73 @@ func sessionIDFromKey(sharedKey []byte) uint64 {
 		id = 1
 	}
 	return id
+}
+
+// channel is the authenticated encryption of one peer, keyed by that peer's own key exchange
+type channel struct {
+	id      uint64 // Public channel ID, derived from the shared key
+	tx      directionalAEAD
+	rx      directionalAEAD
+	counter atomic.Uint64
+	replay  replayWindow
+}
+
+// newChannel builds the channel of a key exchange for one end
+func newChannel(sharedKey []byte, client bool) (*channel, error) {
+	c2s, err := newDirectional(sharedKey, "client->server")
+	if err != nil {
+		return nil, err
+	}
+	s2c, err := newDirectional(sharedKey, "server->client")
+	if err != nil {
+		return nil, err
+	}
+	ch := &channel{id: sessionIDFromKey(sharedKey)}
+	if client {
+		ch.tx, ch.rx = c2s, s2c
+	} else {
+		ch.tx, ch.rx = s2c, c2s
+	}
+	return ch, nil
+}
+
+// open authenticates a packet whose header was already parsed and returns a copy of its contents
+func (c *channel) open(h header, pkt []byte) (ns, id byte, payload []byte, ok bool) {
+	if h.sessionID != c.id || len(pkt) < headerSize+innerSize+tagSize {
+		return 0, 0, nil, false
+	}
+
+	body, tag := pkt[:len(pkt)-tagSize], pkt[len(pkt)-tagSize:]
+	nonce := c.rx.nonce(h.counter)
+	if _, err := c.rx.aead.Open(nil, nonce[:], tag, body); err != nil {
+		return 0, 0, nil, false
+	}
+	if !c.replay.check(h.counter) {
+		return 0, 0, nil, false
+	}
+	return body[headerSize], body[headerSize+1], append([]byte(nil), body[headerSize+innerSize:]...), true
+}
+
+// seal builds an authenticated packet, its contents are sent as they are
+func (c *channel) seal(ns, id byte, payload []byte) []byte {
+	counter := c.counter.Add(1)
+	out := make([]byte, headerSize, headerSize+innerSize+len(payload)+tagSize)
+	binary.BigEndian.PutUint64(out[0:8], c.id)
+	binary.BigEndian.PutUint64(out[8:16], counter)
+	out = append(out, ns, id)
+	out = append(out, payload...)
+
+	// An empty plaintext makes the AEAD a pure authenticator over the whole packet
+	nonce := c.tx.nonce(counter)
+	return c.tx.aead.Seal(out, nonce[:], nil, out)
+}
+
+// resumeProof proves knowledge of a session's secret to a new channel
+func resumeProof(secret []byte, channelID uint64) []byte {
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte("resume"))
+	m.Write(binary.BigEndian.AppendUint64(nil, channelID))
+	return m.Sum(nil)
 }
 
 // directionalAEAD is one direction of a session's authentication

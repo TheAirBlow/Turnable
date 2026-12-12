@@ -68,11 +68,17 @@ func (D *Handler) Start(serverID string, cfg *config.ServerConfig, provider prov
 	}
 	D.serverID, D.serverConfig, D.provider = serverID, cfg, provider
 
+	grace, err := cfg.GraceDuration()
+	if err != nil {
+		D.running.Store(false)
+		return err
+	}
 	hub, err := signal.NewHub(cfg.PrivKey, D.authorize, D.logger())
 	if err != nil {
 		D.running.Store(false)
 		return err
 	}
+	hub.SetGrace(grace)
 
 	var conn net.PacketConn
 	if cfg.Gateway != "" {
@@ -91,7 +97,7 @@ func (D *Handler) Start(serverID string, cfg *config.ServerConfig, provider prov
 
 	go D.servePeers(ctx)
 	go D.serveSessions(ctx)
-	D.logger().Info("relay server listening", "listen_addr", cfg.ListenAddr, "gateway", cfg.Gateway)
+	D.logger().Info("relay server listening", "listen_addr", cfg.ListenAddr, "gateway", cfg.Gateway, "grace", grace)
 	return nil
 }
 

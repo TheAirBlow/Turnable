@@ -2,6 +2,7 @@ package signal
 
 import (
 	"context"
+	"crypto/mlkem"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -16,6 +17,9 @@ import (
 
 // ErrSessionClosed is returned by operations on a closed session
 var ErrSessionClosed = errors.New("session closed")
+
+// ErrUnknownSession is returned when the server no longer holds the session a peer tried to resume
+var ErrUnknownSession = errors.New("unknown session")
 
 // requestRetry is how often an unanswered request is resent
 const requestRetry = 400 * time.Millisecond
@@ -46,6 +50,7 @@ type Link struct {
 	Primary bool      // Whether this is the peer the session was established on
 	Peer    peer.Peer // Underlying peer
 	s       *Session
+	ch      *channel // keys of this peer's own key exchange
 	closed  atomic.Bool
 	remote  atomic.Uint32 // Rate limit the remote side reported for this link in bytes/sec, 0 when none
 }
@@ -84,13 +89,11 @@ func (l *Link) MaxPayload() int {
 
 // Session is an authenticated association spread over any number of links
 type Session struct {
-	ID     uint64 // Public session ID
+	ID     uint64 // Public session ID, the ID of its first channel
 	client bool
 
-	tx      directionalAEAD
-	rx      directionalAEAD
-	counter atomic.Uint64
-	replay  replayWindow
+	secret []byte                     // Shared key of the first channel, proves ownership when resuming
+	pub    *mlkem.EncapsulationKey768 // Server key new peers run their key exchange against, client side only
 
 	mu       sync.RWMutex
 	links    map[int]*Link
@@ -105,7 +108,8 @@ type Session struct {
 	// Values the server attaches after authorization
 	Values sync.Map
 
-	linger time.Duration // how long a session without links survives, 0 for forever
+	linger      time.Duration // how long a session without links survives, 0 for forever
+	lingerTimer *time.Timer   // closes the session once it stays without links for linger
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -119,31 +123,18 @@ type reqResult struct {
 	err  error
 }
 
-// newSession builds a session from the handshake's shared key
-func newSession(sharedKey []byte, client bool, log *slog.Logger) (*Session, error) {
-	c2s, err := newDirectional(sharedKey, "client->server")
-	if err != nil {
-		return nil, err
-	}
-	s2c, err := newDirectional(sharedKey, "server->client")
-	if err != nil {
-		return nil, err
-	}
-
+// newSession builds a session from the key exchange of its first peer
+func newSession(sharedKey []byte, ch *channel, client bool, log *slog.Logger) *Session {
 	s := &Session{
-		ID:       sessionIDFromKey(sharedKey),
+		ID:       ch.id,
 		client:   client,
+		secret:   sharedKey,
 		links:    map[int]*Link{},
 		requests: map[uint32]chan reqResult{},
 		reqNS:    map[uint16]RequestHandler{},
 		answered: map[uint32][]byte{},
 		done:     make(chan struct{}),
 		log:      log,
-	}
-	if client {
-		s.tx, s.rx = c2s, s2c
-	} else {
-		s.tx, s.rx = s2c, c2s
 	}
 	s.handlers[NSCore] = s.requestDispatcher(NSCore)
 	s.HandleRequest(NSCore, coreLimit, func(l *Link, body []byte) ([]byte, error) {
@@ -153,7 +144,7 @@ func newSession(sharedKey []byte, client bool, log *slog.Logger) (*Session, erro
 		l.remote.Store(binary.BigEndian.Uint32(body))
 		return nil, nil
 	})
-	return s, nil
+	return s
 }
 
 // IsClient reports whether this is the client end of the session
@@ -213,8 +204,8 @@ func (s *Session) linksLocked() []*Link {
 	return out
 }
 
-// addLink attaches a peer and starts reading from it
-func (s *Session) addLink(p peer.Peer, primary bool, read bool) (*Link, error) {
+// addLink attaches a peer, its owner reads from it
+func (s *Session) addLink(p peer.Peer, ch *channel, primary bool) (*Link, error) {
 	s.mu.Lock()
 	select {
 	case <-s.done:
@@ -222,18 +213,19 @@ func (s *Session) addLink(p peer.Peer, primary bool, read bool) (*Link, error) {
 		return nil, ErrSessionClosed
 	default:
 	}
-	l := &Link{ID: s.nextLink, Primary: primary, Peer: p, s: s}
+	l := &Link{ID: s.nextLink, Primary: primary, Peer: p, s: s, ch: ch}
 	s.nextLink++
 	s.links[l.ID] = l
+	if s.lingerTimer != nil {
+		s.lingerTimer.Stop()
+		s.lingerTimer = nil
+	}
 	obs := s.observer
 	s.mu.Unlock()
 
 	s.log.Debug("link added", "session", s.ID, "link", l.ID)
 	if obs != nil {
 		obs.LinkAdded(l)
-	}
-	if read {
-		go s.readLoop(l)
 	}
 	return l, nil
 }
@@ -248,45 +240,38 @@ func (s *Session) removeLink(l *Link) {
 	s.mu.Lock()
 	delete(s.links, l.ID)
 	obs := s.observer
-	empty := len(s.links) == 0
+	if len(s.links) == 0 && s.linger > 0 {
+		select {
+		case <-s.done:
+		default:
+			if s.lingerTimer != nil {
+				s.lingerTimer.Stop()
+			}
+			s.lingerTimer = time.AfterFunc(s.linger, func() {
+				if len(s.Links()) == 0 {
+					s.closeLocal()
+				}
+			})
+		}
+	}
 	s.mu.Unlock()
 
 	s.log.Debug("link removed", "session", s.ID, "link", l.ID)
 	if obs != nil {
 		obs.LinkRemoved(l)
 	}
-	if empty && s.linger > 0 {
-		time.AfterFunc(s.linger, func() {
-			if len(s.Links()) == 0 {
-				s.closeLocal()
-			}
-		})
-	}
 }
 
 // RemoveLink detaches a link that was found dead
 func (s *Session) RemoveLink(l *Link) { s.removeLink(l) }
 
-// readLoop verifies and dispatches everything arriving on a link
-func (s *Session) readLoop(l *Link) {
-	buf := make([]byte, 65536)
-	for {
-		n, err := l.Peer.ReadPacket(buf)
-		if err != nil {
-			s.removeLink(l)
-			return
-		}
-		s.receive(l, buf[:n])
-	}
-}
-
 // receive verifies one packet and dispatches it, silently dropping anything invalid
 func (s *Session) receive(l *Link, pkt []byte) {
 	h, err := parseHeader(pkt)
-	if err != nil || h.sessionID != s.ID {
+	if err != nil {
 		return
 	}
-	ns, id, payload, ok := s.open(h, pkt)
+	ns, id, payload, ok := l.ch.open(h, pkt)
 	if !ok {
 		return
 	}
@@ -303,37 +288,6 @@ func (s *Session) dispatch(l *Link, ns, id byte, payload []byte) {
 	}
 }
 
-// open authenticates a packet whose header was already parsed and returns a copy of its contents
-func (s *Session) open(h header, pkt []byte) (ns, id byte, payload []byte, ok bool) {
-	if len(pkt) < headerSize+innerSize+tagSize {
-		return 0, 0, nil, false
-	}
-
-	body, tag := pkt[:len(pkt)-tagSize], pkt[len(pkt)-tagSize:]
-	nonce := s.rx.nonce(h.counter)
-	if _, err := s.rx.aead.Open(nil, nonce[:], tag, body); err != nil {
-		return 0, 0, nil, false
-	}
-	if !s.replay.check(h.counter) {
-		return 0, 0, nil, false
-	}
-	return body[headerSize], body[headerSize+1], append([]byte(nil), body[headerSize+innerSize:]...), true
-}
-
-// seal builds an authenticated packet, its contents are sent as they are
-func (s *Session) seal(ns, id byte, payload []byte) []byte {
-	counter := s.counter.Add(1)
-	out := make([]byte, headerSize, headerSize+innerSize+len(payload)+tagSize)
-	binary.BigEndian.PutUint64(out[0:8], s.ID)
-	binary.BigEndian.PutUint64(out[8:16], counter)
-	out = append(out, ns, id)
-	out = append(out, payload...)
-
-	// An empty plaintext makes the AEAD a pure authenticator over the whole packet
-	nonce := s.tx.nonce(counter)
-	return s.tx.aead.Seal(out, nonce[:], nil, out)
-}
-
 // sendOn authenticates and writes a packet to one link
 func (s *Session) sendOn(l *Link, ns, id byte, payload []byte) error {
 	if l.closed.Load() {
@@ -342,7 +296,7 @@ func (s *Session) sendOn(l *Link, ns, id byte, payload []byte) error {
 	if len(payload) > l.MaxPayload() {
 		return fmt.Errorf("payload of %d bytes exceeds link limit of %d", len(payload), l.MaxPayload())
 	}
-	_, err := l.Peer.WritePacket(s.seal(ns, id, payload))
+	_, err := l.Peer.WritePacket(l.ch.seal(ns, id, payload))
 	return err
 }
 

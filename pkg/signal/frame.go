@@ -10,7 +10,7 @@ import (
 // Protocol identification sent by the server in its hello
 const (
 	Magic   = "TRNBL" // Protocol magic
-	Version = 1       // Protocol version
+	Version = 2       // Protocol version
 )
 
 // Namespaces of the signaling protocol
@@ -23,16 +23,16 @@ const (
 
 // Packet IDs of the core namespace
 const (
-	coreAuth  byte = 0x01 // Client authorization request
-	coreJoin  byte = 0x02 // Secondary peer joins an established session
-	coreClose byte = 0x03 // Session is being closed
-	coreLimit byte = 0x04 // Sender tells the remote side its per-link rate limit
+	coreAuth   byte = 0x01 // Client authorization request, opens a session
+	coreResume byte = 0x02 // Peer attaches to an established session, proving it holds its secret
+	coreClose  byte = 0x03 // Session is being closed
+	coreLimit  byte = 0x04 // Sender tells the remote side its per-link rate limit
 )
 
 // responseFlag marks a request's response packet ID
 const responseFlag byte = 0x80
 
-// Pre-key packet kinds, sent with a zero session ID
+// Pre-key packet kinds, sent with a zero channel ID
 const (
 	kindProbe byte = 0x01 // Client asks the server to say hello
 	kindHello byte = 0x02 // Server announces the protocol magic and version
@@ -41,7 +41,7 @@ const (
 
 // Frame layout sizes
 const (
-	headerSize = 16 // session ID and packet counter, sent in clear
+	headerSize = 16 // channel ID and packet counter, sent in clear
 	tagSize    = 12 // Authentication tag
 	innerSize  = 2  // namespace and packet ID
 )
@@ -57,7 +57,7 @@ var errShortPacket = errors.New("signaling packet too short")
 
 // header is the clear part of every signaling packet
 type header struct {
-	sessionID uint64
+	sessionID uint64 // channel ID
 	counter   uint64
 }
 

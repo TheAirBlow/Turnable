@@ -26,18 +26,50 @@ const (
 	peerReportEvery  = 5 * time.Second  // how often changes in the peer count are reported
 	peerCheckEvery   = time.Second      // how often the peer count is topped up
 	peerRetryBackoff = 3 * time.Second  // pause after a failed peer dial
-	noPathsTimeout   = 15 * time.Second // a session without paths for this long is rebuilt
 )
+
+// NoPathsTimeout is how long a session may stay without paths before the client reconnects
+var NoPathsTimeout = 15 * time.Second
 
 // clientSession is one live connection to the server
 type clientSession struct {
-	platform platform.Session
-	session  *signal.Session
-	tr       *transport.Conn
-	cancel   context.CancelFunc
-	want     int          // peers the session keeps joined
-	pending  atomic.Int32 // peers being dialed or joined
-	retryAt  atomic.Int64 // unix nanos before which no new peer is dialed
+	session *signal.Session
+	tr      *transport.Conn
+	ctx     context.Context // lives as long as the session
+	cancel  context.CancelFunc
+	want    int          // peers the session keeps joined
+	pending atomic.Int32 // peers being dialed or joined
+	retryAt atomic.Int64 // unix nanos before which no new peer is dialed
+	emptyAt atomic.Int64 // unix nanos since which the session has no paths, 0 while it has some
+
+	platMu   sync.RWMutex
+	platform platform.Session // source of new peers, replaced when the session resumes
+}
+
+// plat returns the platform session new peers come from
+func (c *clientSession) plat() platform.Session {
+	c.platMu.RLock()
+	defer c.platMu.RUnlock()
+	return c.platform
+}
+
+// swapPlatform replaces the platform session and closes the old one
+func (c *clientSession) swapPlatform(p platform.Session) {
+	c.platMu.Lock()
+	old := c.platform
+	c.platform = p
+	c.platMu.Unlock()
+	_ = old.Close()
+}
+
+// resumable reports whether the session is alive but has lost every path
+func (c *clientSession) resumable() bool {
+	select {
+	case <-c.session.Done():
+		return false
+	default:
+	}
+	return c.emptyAt.Load() != 0
 }
 
 // close tears the session down
@@ -45,7 +77,7 @@ func (c *clientSession) close() {
 	c.cancel()
 	_ = c.tr.Close()
 	_ = c.session.Close()
-	_ = c.platform.Close()
+	_ = c.plat().Close()
 }
 
 // Connect connects to the server, reconnecting in the background until it gives up for good
@@ -80,8 +112,18 @@ func (D *Handler) connectSession() error {
 	c.setup.Lock()
 	defer c.setup.Unlock()
 
-	c.mu.Lock()
+	c.mu.RLock()
 	old, target, parent := c.session, c.target, c.ctx
+	c.mu.RUnlock()
+	if old != nil && old.resumable() {
+		err := D.resume(parent, old, target)
+		if !errors.Is(err, signal.ErrUnknownSession) {
+			return err
+		}
+		D.logger().Warn("server no longer holds the session, starting a new one", "session", old.session.ID)
+	}
+
+	c.mu.Lock()
 	c.session = nil
 	c.mu.Unlock()
 	if old != nil {
@@ -118,7 +160,7 @@ func (D *Handler) connectSession() error {
 		return err
 	}
 
-	cs := &clientSession{platform: plat, session: sess, tr: transport.New(sess, D.logger()), cancel: cancel, want: want}
+	cs := &clientSession{platform: plat, session: sess, tr: transport.New(sess, D.logger()), ctx: ctx, cancel: cancel, want: want}
 	cs.pending.Store(int32(want - 1))
 	c.mu.Lock()
 	c.session = cs
@@ -132,6 +174,31 @@ func (D *Handler) connectSession() error {
 	}
 	go D.reportPeers(ctx, cs)
 	D.logger().Info("first peer connected", "session", sess.ID, "wanted_peers", want)
+	return nil
+}
+
+// resume joins a fresh platform session's peer to the session that lost all its paths, keeping its streams
+func (D *Handler) resume(ctx context.Context, cs *clientSession, target *config.ClientTarget) error {
+	plat, err := D.openPlatform(ctx, target)
+	if err != nil {
+		return err
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	p, err := plat.Dial(dialCtx)
+	if err == nil {
+		err = D.join(ctx, cs, p)
+	}
+	if err != nil {
+		_ = plat.Close()
+		return fmt.Errorf("rejoin session: %w", err)
+	}
+
+	cs.swapPlatform(plat)
+	cs.emptyAt.Store(0)
+	go D.maintainPeers(cs.ctx, cs, target)
+	D.logger().Info("session resumed", "session", cs.session.ID)
 	return nil
 }
 
@@ -314,7 +381,6 @@ func (D *Handler) handshake(ctx context.Context, p peer.Peer, pubKey string, aut
 func (D *Handler) maintainPeers(ctx context.Context, cs *clientSession, target *config.ClientTarget) {
 	ticker := time.NewTicker(peerCheckEvery)
 	defer ticker.Stop()
-	emptySince := time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -327,14 +393,13 @@ func (D *Handler) maintainPeers(ctx context.Context, cs *clientSession, target *
 
 		paths := cs.tr.Paths()
 		if paths == 0 {
-			if emptySince.IsZero() {
-				emptySince = time.Now()
-			} else if time.Since(emptySince) > noPathsTimeout {
+			cs.emptyAt.CompareAndSwap(0, time.Now().UnixNano())
+			if time.Since(time.Unix(0, cs.emptyAt.Load())) > NoPathsTimeout {
 				D.reconnect("every peer connection died")
 				return
 			}
 		} else {
-			emptySince = time.Time{}
+			cs.emptyAt.Store(0)
 		}
 
 		if time.Now().UnixNano() < cs.retryAt.Load() {
@@ -390,7 +455,7 @@ func (D *Handler) reportPeers(ctx context.Context, cs *clientSession) {
 func (D *Handler) joinPeer(ctx context.Context, cs *clientSession) error {
 	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
-	p, err := cs.platform.Dial(dialCtx)
+	p, err := cs.plat().Dial(dialCtx)
 	if err != nil {
 		return err
 	}
