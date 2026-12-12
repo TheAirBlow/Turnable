@@ -103,17 +103,20 @@ Pass the service's `pub_key` as `--server-key` so the client refuses to talk to 
 ## 5. Manage instances in the CLI
 Once connected to the service, you can use commands. Type `help` for a list of commands.
 
-Providers are always persisted. Instances created with `autostart` set to `true` (the optional last argument of `start-server` and `start-client`) are started again on service start, and a failed start or an unexpected stop is retried with a growing delay of 2 to 60 seconds. Instances without `autostart` come back stopped.
+Providers are always persisted. Instances created with `autostart` set to `true` (the optional last positional argument of `start-server` and `start-client`) are started again on service start, and a failed start or an unexpected stop is retried with a growing delay of 2 to 60 seconds. Instances without `autostart` come back stopped.
 
 | Command | What it does |
 |---|---|
 | `stop <id>` | Stops an instance and removes it with its persisted record |
 | `stop <id> keep` | Stops an instance but keeps it listed and persisted, it stays stopped after a service restart |
 | `restart <id>` | Rebuilds an instance from its stored config and starts it, also works for stopped and failed ones |
+| `start-server` / `start-client` options | `--server=<id>` names the server in user access rules (`start-server`, default `main`) or picks the server to connect to (`start-client`). `--platform=<id1,id2,@,...>` is a client's platform spec: a comma separated list tried in that order, "@" for the rest by priority (see [client configuration](../client/CONFIG.md#choosing-a-server-and-platform)). `--force-platform` keeps a client on the first platform forever instead of moving on once it runs out of retries, and `--retries=<n>` overrides every platform's `fallback.retries` for that client |
 | `update-instance <id> [name=] [autostart=] [config=] [listen=]` | Changes an instance, a new `config` or `listen` restarts it |
 | `update-provider <uuid> [name=] [config=]` | Renames a provider or reloads it with a new config of the same type |
-| `add-route` / `update-route` | Adds or replaces a route: `<provider> <id> <address:port> [socket] [transport] [encryption] [name]` |
-| `add-user` / `update-user` | Adds or replaces a user: `<provider> <uuid> [type] [peers] [allowed_routes] [forceturn]` |
+| `add-route` / `update-route` | Adds or replaces a route: `<provider> <id> <address:port> [socket] [transport] [name] [port_hint] [public]` |
+| `add-user` / `update-user` | Adds or replaces a user: `<provider> <uuid> [allowed_routes] [disallowed_routes] [server.<id>.allowed=<list>] [server.<id>.disallowed=<list>]` |
+| `flags` | Lists every runtime flag with its type, value, default and description (see [Runtime Flags](../REFERENCE.md#runtime-flags)) |
+| `set-flag <key> <value>` | Sets a runtime flag live, fails if the flag is locked (the service always locks `non_interactive` to `true`) |
 
 `delete-instance <id>` does the same as `stop <id>`. A request that gets no answer within 30 seconds fails with a timeout and the connection stays usable, since responses carry the ID of their request. A host that fails the handshake 5 times within a minute is blocked for a minute.
 

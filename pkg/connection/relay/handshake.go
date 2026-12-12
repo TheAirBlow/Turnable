@@ -2,75 +2,113 @@ package relay
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 
 	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/config/providers"
 )
 
-// validateClientConfig parses the client config JSON, validates it and authorizes access to every requested route
-func (D *Handler) validateClientConfig(configJSON []byte) (ClientConfig, *providers.User, []providers.Route, error) {
-	clientCfg, err := config.ParseConfigGeneric[ClientConfig](configJSON)
-	if err != nil {
-		return clientCfg, nil, nil, fmt.Errorf("failed to parse client config json: %w", err)
+// authRequest is the client's authorization request, sent as the first message of a session
+type authRequest struct {
+	Type       string      `json:"type"`                 // Connection type
+	UserUUID   string      `json:"user_uuid"`            // User's unique UUID
+	Platform   string      `json:"platform"`             // ID of the platform entry the client connects through
+	Encryption string      `json:"encryption,omitempty"` // Encryption mode of legacy transports
+	Peers      int         `json:"peers,omitempty"`      // Peer connections per session
+	Routes     []authRoute `json:"routes"`               // Requested routes in session order
+}
+
+// authRoute is a route requested by an authRequest
+type authRoute struct {
+	ID        string `json:"id"`                  // Route ID
+	Socket    string `json:"socket"`              // Socket protocol
+	Transport string `json:"transport,omitempty"` // Transport protocol, mpath when empty
+}
+
+// newAuthRequest builds the authorization request of a client target
+func newAuthRequest(t *config.ClientTarget) authRequest {
+	req := authRequest{
+		Type:       t.Type,
+		UserUUID:   t.UserUUID,
+		Platform:   t.EntryID,
+		Encryption: t.Entry.Encryption,
+		Peers:      t.Entry.Peers(),
+		Routes:     make([]authRoute, len(t.Routes)),
+	}
+	for i, r := range t.Routes {
+		req.Routes[i] = authRoute{ID: r.ID, Socket: r.Socket, Transport: r.Transport}
 	}
 
-	if common.IsNullOrWhiteSpace(clientCfg.UserUUID) {
-		return clientCfg, nil, nil, errors.New("relay handshake missing user_uuid")
-	}
-	if len(clientCfg.Routes) == 0 {
-		return clientCfg, nil, nil, errors.New("relay handshake missing routes")
-	}
-	if clientCfg.Type != "relay" {
-		return clientCfg, nil, nil, fmt.Errorf("unexpected connection type %q", clientCfg.Type)
+	return req
+}
+
+// validateClientConfig parses the authorization request, validates it and authorizes access to the platform and every requested route
+func (D *Handler) validateClientConfig(configJSON []byte) (authRequest, *providers.User, []providers.Route, error) {
+	var req authRequest
+	if err := json.Unmarshal(configJSON, &req); err != nil {
+		return req, nil, nil, fmt.Errorf("failed to parse authorization request: %w", err)
 	}
 
-	switch clientCfg.Encryption {
-	case "handshake", "full":
+	if common.IsNullOrWhiteSpace(req.UserUUID) {
+		return req, nil, nil, errors.New("relay handshake missing user_uuid")
+	}
+	if len(req.Routes) == 0 {
+		return req, nil, nil, errors.New("relay handshake missing routes")
+	}
+	if req.Type != "" && req.Type != config.TypeRelay {
+		return req, nil, nil, fmt.Errorf("unexpected connection type %q", req.Type)
+	}
+
+	mpath := req.Routes[0].Transport == "" || req.Routes[0].Transport == "mpath"
+	switch req.Encryption {
+	case config.EncryptionHandshake, config.EncryptionFull:
 	case "":
-		if clientCfg.Routes[0].Transport != "mpath" {
-			return clientCfg, nil, nil, errors.New("relay handshake missing encryption for legacy route transports")
+		if !mpath {
+			return req, nil, nil, errors.New("relay handshake missing encryption for legacy route transports")
 		}
 	default:
-		return clientCfg, nil, nil, fmt.Errorf("invalid relay encryption mode %q", clientCfg.Encryption)
+		return req, nil, nil, fmt.Errorf("invalid relay encryption mode %q", req.Encryption)
 	}
 
-	user, err := D.provider.GetUser(clientCfg.UserUUID)
+	user, err := D.provider.GetUser(req.UserUUID)
 	if err != nil {
-		return clientCfg, nil, nil, fmt.Errorf("failed to resolve user: %w", err)
+		return req, nil, nil, fmt.Errorf("failed to resolve user: %w", err)
 	}
 
-	routes := make([]providers.Route, 0, len(clientCfg.Routes))
-	for i, cr := range clientCfg.Routes {
-		route, err := D.provider.GetRoute(cr.RouteID)
+	entry, ok := D.serverConfig.Platforms.Get(req.Platform)
+	if !ok || !slices.Contains(D.serverConfig.AccessibleEntries(D.serverID, user), req.Platform) {
+		return req, nil, nil, fmt.Errorf("user %s is not authorized for platform %s", user.UUID, req.Platform)
+	}
+	if !mpath && req.Encryption != entry.EncryptionMode() {
+		return req, nil, nil, fmt.Errorf("platform %s requires encryption mode %s", req.Platform, entry.EncryptionMode())
+	}
+
+	routes := make([]providers.Route, 0, len(req.Routes))
+	for i, cr := range req.Routes {
+		route, err := D.provider.GetRoute(cr.ID)
 		if err != nil {
-			return clientCfg, nil, nil, fmt.Errorf("failed to resolve route %d (%q): %w", i, cr.RouteID, err)
+			return req, nil, nil, fmt.Errorf("failed to resolve route %d (%q): %w", i, cr.ID, err)
 		}
 
-		isAllowed := false
-		for _, routeID := range user.AllowedRoutes {
-			if routeID == route.ID {
-				isAllowed = true
-				break
-			}
-		}
-		if !isAllowed {
-			return clientCfg, nil, nil, fmt.Errorf("user %s is not authorized for route %s", user.UUID, route.ID)
+		if !user.Routes.Allows(route.ID, route.Public) {
+			return req, nil, nil, fmt.Errorf("user %s is not authorized for route %s", user.UUID, route.ID)
 		}
 		if cr.Socket != route.Socket {
-			return clientCfg, nil, nil, fmt.Errorf("route %d (%q): expected socket %s, got %s", i, cr.RouteID, route.Socket, cr.Socket)
+			return req, nil, nil, fmt.Errorf("route %d (%q): expected socket %s, got %s", i, cr.ID, route.Socket, cr.Socket)
 		}
-		if route.Socket == "tcp" && (cr.Transport == "" || cr.Transport == "none") {
-			return clientCfg, nil, nil, fmt.Errorf("route %d (%q): transport is required for tcp to work reliably", i, cr.RouteID)
+		if route.Socket == "tcp" && cr.Transport == "none" {
+			return req, nil, nil, fmt.Errorf("route %d (%q): transport is required for tcp to work reliably", i, cr.ID)
 		}
 		routes = append(routes, *route)
 	}
 
-	return clientCfg, user, routes, nil
+	return req, user, routes, nil
 }
 
 // writePrimaryHello sends a primary handshake hello packet

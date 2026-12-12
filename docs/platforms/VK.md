@@ -12,6 +12,26 @@ The VKontakte platform module allows you to obtain authentication tokens through
 | **Per-IP rate limiting**        | Yes               | TURN server limits are enforced per IP address, not account      |
 | **Shared TURN limits**          | No                | You can use 20 peers since VK provides 2 TURN servers by default |
 
+## Platform Entry Section
+A platform entry with `"platform": "vk.com"` keeps its VK options in a `vk` section:
+
+```json
+"vk-turn": {
+  "platform": "vk.com",
+  "vk": {
+    "type": "turn",
+    "call_id": "123456789",
+    "username": "Zalupkin"
+  }
+}
+```
+
+| Field      | Type   | Required | Description                                                                                                  |
+|------------|--------|----------|--------------------------------------------------------------------------------------------------------------|
+| `type`     | string | Yes      | `turn` relays through the call's TURN servers and needs a `gateway` on the server. `sfu` is reserved and not implemented yet, connecting fails with an error |
+| `call_id`  | string | Yes      | Call ID, see below                                                                                           |
+| `username` | string | No       | Display name in the call, random when omitted. Can be overridden per user                                    |
+
 ## 1. Obtain a call ID
 To minimize the chance of tracing the request back to your VK account, obtain a public call ID by [searching `"vk.com/call/join"` on Google](https://www.google.com/search?q=%22vk.com%2Fcall%2Fjoin%22):
 
@@ -56,11 +76,11 @@ Though, make sure that you do the following:
 ## 3. PROFIT!
 The authentication tokens have been captured and you're ready to use the VK platform with Turnable.
 
-## Environment Variables
-Debugging switches. Only whether a variable is set matters, its value is ignored, except for `VK_PROXY`.
+## Runtime Flags
+See [Runtime Flags](../REFERENCE.md#runtime-flags) for how these are set, through `-f`/`--flag`, their environment variable, or live in service mode.
 
-| Variable            | Description                                                                                                                                                                          |
-|---------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `VK_FORCE_MANUAL`   | Skips automatic captcha solving and always asks for a manual solve.                                                                                                                  |
-| `VK_MANUAL_MANAGED` | Listens for the manual captcha tokens on a random port instead of `1984`, logged as `port` and appended to the call link as `#port=XXXX` so the userscript uses it. Useful when an app manages several Turnable instances. |
-| `VK_PROXY`          | Proxy URL for all VK HTTP traffic. TLS certificate verification is disabled while it is set.                                                                                         |
+| Flag                 | Type   | Description                                                                                                                                                                          |
+|----------------------|--------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `vk.manual_captcha`  | bool   | Skips automatic captcha solving and always asks for a manual solve.                                                                                                                  |
+| `vk.manual_managed`  | bool   | Listens for the manual captcha tokens on a random port instead of `1984`, logged as `port` and appended to the call link as `#port=XXXX` so the userscript uses it. Useful when an app manages several Turnable instances. |
+| `vk.proxy`           | string | Proxy URL for all VK HTTP traffic. TLS certificate verification is disabled while it is set.                                                                                         |

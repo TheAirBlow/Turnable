@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	"github.com/theairblow/turnable/pkg/config"
@@ -15,13 +16,20 @@ import (
 
 const defaultBasePort = 10800 // port of the first route when nothing else picks one
 
+// SwitchFunc picks the next target to try once exhausted has run out of retries on its platform
+type SwitchFunc func(exhausted *config.ClientTarget) (*config.ClientTarget, error)
+
 // TurnableClient represents a Turnable client
 type TurnableClient struct {
-	Config config.Config // Client config
+	onSwitch SwitchFunc // picks the next platform once the current one exhausts its retries, nil to never switch
 
-	running atomic.Bool                    // the client is running
-	handler connection.Handler             // connection handler
-	events  <-chan connection.ConnectEvent // connectivity events from the handler
+	running atomic.Bool // the client is running
+
+	targetMu sync.RWMutex         // guards target and handler across platform switches
+	target   *config.ClientTarget // currently active resolved target
+	handler  connection.Handler   // connection handler of the currently active target
+
+	out *connection.EventStream // connectivity events forwarded to the caller, stable across switches
 
 	ctx    context.Context    // lives as long as the client
 	cancel context.CancelFunc // cancels ctx
@@ -37,15 +45,41 @@ func (c *TurnableClient) SetLogger(log *slog.Logger) {
 	c.log = log
 }
 
-// NewTurnableClient creates a new Turnable client from the specified ClientConfig
-func NewTurnableClient(cfg config.Config) *TurnableClient {
+// NewTurnableClient creates a new Turnable client fixed to one server and platform entry
+func NewTurnableClient(cfg *config.ClientTarget) *TurnableClient {
+	return newTurnableClient(cfg, nil)
+}
+
+// NewSwitchingClient creates a Turnable client that calls onSwitch for a new target instead of
+// giving up whenever cfg's platform runs out of retries
+func NewSwitchingClient(cfg *config.ClientTarget, onSwitch SwitchFunc) *TurnableClient {
+	return newTurnableClient(cfg, onSwitch)
+}
+
+// newTurnableClient builds a TurnableClient around cfg, switching platforms through onSwitch when it is not nil
+func newTurnableClient(cfg *config.ClientTarget, onSwitch SwitchFunc) *TurnableClient {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &TurnableClient{
-		Config: cfg,
-		ctx:    ctx,
-		cancel: cancel,
-		log:    slog.Default(),
+		onSwitch: onSwitch,
+		target:   cfg,
+		ctx:      ctx,
+		cancel:   cancel,
+		log:      slog.Default(),
 	}
+}
+
+// Target returns the currently active resolved target
+func (c *TurnableClient) Target() *config.ClientTarget {
+	c.targetMu.RLock()
+	defer c.targetMu.RUnlock()
+	return c.target
+}
+
+// activeHandler returns the connection handler of the currently active target
+func (c *TurnableClient) activeHandler() connection.Handler {
+	c.targetMu.RLock()
+	defer c.targetMu.RUnlock()
+	return c.handler
 }
 
 // Start starts the Turnable client
@@ -61,56 +95,44 @@ func (c *TurnableClient) Start(listenAddrs []string) error {
 		}
 	}()
 
-	socket := SocketHandler{}
-	socket.SetLogger(c.log)
-
-	if err := c.Config.Validate(); err != nil {
+	target := c.Target()
+	if err := target.Validate(); err != nil {
 		return fmt.Errorf("failed to validate client config: %w", err)
 	}
 
-	innerCfg := c.Config.GetInner().(config.ClientConfig)
+	socket := SocketHandler{}
+	socket.SetLogger(c.log)
 
-	addrs := make([]string, len(innerCfg.Routes))
-	for i := range innerCfg.Routes {
-		addr, err := routeListenAddr(listenAddrs, i, innerCfg.SuggestedPort(i))
+	hints, warnings := target.PortHints()
+	for _, w := range warnings {
+		c.log.Warn(w)
+	}
+
+	addrs := make([]string, len(target.Routes))
+	for i := range target.Routes {
+		addr, err := routeListenAddr(listenAddrs, i, hints[i])
 		if err != nil {
 			return err
 		}
 		addrs[i] = addr
 	}
 
-	connHandler, err := connection.GetHandler(innerCfg.Type)
-	if err != nil {
-		return fmt.Errorf("get connection handler: %w", err)
-	}
+	c.out = connection.NewEventStream()
 
-	connHandler.SetLogger(c.log)
-
-	events, err := connHandler.Connect(c.Config)
-	if err != nil {
-		_ = connHandler.Close()
+	if err := c.connectBackend(target); err != nil {
+		c.out.Close()
 		return fmt.Errorf("connect: %w", err)
 	}
 
-	out := connection.NewEventStream()
-	c.handler = connHandler
-	c.events = out.Chan()
-
-	go func() {
-		for ev := range events {
-			out.Publish(ev)
-		}
-		_ = c.Stop()
-		out.Close()
-	}()
-
-	for i, route := range innerCfg.Routes {
+	for i, route := range target.Routes {
 		acceptCh, err := socket.Open(c.ctx, route.Socket, addrs[i])
 		if err != nil {
 			c.cancel()
-			_ = connHandler.Disconnect()
-			_ = connHandler.Close()
-			return fmt.Errorf("open tunnel for route %d (%s): %w", i, route.RouteID, err)
+			if h := c.activeHandler(); h != nil {
+				_ = h.Disconnect()
+				_ = h.Close()
+			}
+			return fmt.Errorf("open tunnel for route %d (%s): %w", i, route.ID, err)
 		}
 
 		go c.acceptRouteClients(acceptCh, byte(i))
@@ -118,6 +140,59 @@ func (c *TurnableClient) Start(listenAddrs []string) error {
 
 	success = true
 	return nil
+}
+
+// connectBackend starts target's connection handler and begins forwarding its events
+func (c *TurnableClient) connectBackend(target *config.ClientTarget) error {
+	connHandler, err := connection.GetHandler(target.Type)
+	if err != nil {
+		return fmt.Errorf("get connection handler: %w", err)
+	}
+
+	connHandler.SetLogger(c.log)
+
+	events, err := connHandler.Connect(target)
+	if err != nil {
+		_ = connHandler.Close()
+		return err
+	}
+
+	c.targetMu.Lock()
+	c.target = target
+	c.handler = connHandler
+	c.targetMu.Unlock()
+
+	go c.forwardEvents(target, connHandler, events)
+	return nil
+}
+
+// forwardEvents republishes a backend's events on the client's stable stream. Once the backend
+// gives up because its platform ran out of retries, it asks onSwitch for a new target and keeps
+// going on that one instead of stopping the client.
+func (c *TurnableClient) forwardEvents(target *config.ClientTarget, handler connection.Handler, events <-chan connection.ConnectEvent) {
+	var last connection.ConnectEvent
+	for ev := range events {
+		last = ev
+		c.out.Publish(ev)
+	}
+
+	switchable := c.onSwitch != nil && c.ctx.Err() == nil && last.Err != nil && errors.Is(last.Err, connection.ErrRetriesExhausted)
+	if switchable {
+		next, err := c.onSwitch(target)
+		if err == nil {
+			if err = c.connectBackend(next); err == nil {
+				_ = handler.Close()
+				return
+			}
+			c.log.Error("failed to connect through the next platform", "server", next.ServerID, "platform", next.EntryID, "error", err)
+		} else {
+			c.log.Error("failed to pick the next platform", "error", err)
+		}
+	}
+
+	_ = handler.Close()
+	_ = c.Stop()
+	c.out.Close()
 }
 
 // routeListenAddr picks where route i listens: user port, config suggestion, base port plus i, then defaultBasePort plus i
@@ -163,9 +238,9 @@ func (c *TurnableClient) IsRunning() bool {
 	return c.running.Load()
 }
 
-// Events returns the connection handler's connectivity transition stream
+// Events returns the connection handler's connectivity transition stream, stable across platform switches
 func (c *TurnableClient) Events() <-chan connection.ConnectEvent {
-	return c.events
+	return c.out.Chan()
 }
 
 // Stop stops the Turnable client
@@ -176,12 +251,11 @@ func (c *TurnableClient) Stop() error {
 
 	c.cancel()
 
-	var err error
-	if c.handler != nil {
-		err = c.handler.Disconnect()
+	if h := c.activeHandler(); h != nil {
+		return h.Disconnect()
 	}
 
-	return err
+	return nil
 }
 
 // acceptRouteClients accepts local clients for a specific route and handles them
@@ -201,13 +275,14 @@ func (c *TurnableClient) acceptRouteClients(acceptCh <-chan AcceptedClient, rout
 
 // handleClient opens a tinymux channel for the given route and pipes the local client through it
 func (c *TurnableClient) handleClient(local AcceptedClient, routeIdx byte) {
-	if c.handler == nil {
+	handler := c.activeHandler()
+	if handler == nil {
 		c.log.Warn("no active handler for local client")
 		_ = local.Stream.Close()
 		return
 	}
 
-	channel, err := c.handler.OpenChannel(routeIdx)
+	channel, err := handler.OpenChannel(routeIdx)
 	if err != nil {
 		_ = local.Stream.Close()
 		return

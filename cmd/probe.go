@@ -58,7 +58,7 @@ func newProbeCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVarP(&opts.force, "force", "f", false, "skip checking whether we are under whitelists")
+	cmd.Flags().BoolVar(&opts.force, "force", false, "skip checking whether we are under whitelists")
 	cmd.Flags().IntVarP(&opts.parallel, "parallel", "p", 64, "how many connections to make in parallel")
 	cmd.Flags().IntVarP(&opts.timeout, "timeout", "t", 5, "how long to wait until timing out, in seconds")
 	cmd.Flags().StringVarP(&opts.output, "output", "o", "", "file to output results to")

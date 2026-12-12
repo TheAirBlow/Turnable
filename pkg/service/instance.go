@@ -12,26 +12,31 @@ import (
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/config/providers"
 	"github.com/theairblow/turnable/pkg/engine"
+	"github.com/theairblow/turnable/pkg/flags"
 	pb "github.com/theairblow/turnable/pkg/service/proto"
 )
 
 // Instance represents a managed Turnable server or client instance
 type Instance struct {
-	ID           string                 // Unique instance ID
-	ProviderUUID string                 // UUID of the provider this instance uses (servers only)
-	metaMu       sync.RWMutex           // Guards name and autostart
-	name         string                 // Display name
-	autostart    bool                   // Auto-start on service boot, also retries failed starts
-	config       string                 // Raw config JSON
-	listenAddrs  []string               // Listen addresses (clients only)
-	server       *engine.TurnableServer // Server instance (nil for clients)
-	client       *engine.TurnableClient // Client instance (nil for servers)
-	status       atomic.Int32           // Current status
-	provider     providers.Provider     // Provider instance (servers only)
-	lifeMu       sync.Mutex             // Serializes start and stop
-	stopped      bool                   // Whether Stop was called
-	unsubscribe  func()                 // Stops the session event feed (servers only)
-	attempt      atomic.Int32           // Failed starts in a row, drives the retry backoff
+	ID            string                 // Unique instance ID
+	ProviderUUID  string                 // UUID of the provider this instance uses (servers only)
+	metaMu        sync.RWMutex           // Guards name and autostart
+	name          string                 // Display name
+	autostart     bool                   // Auto-start on service boot, also retries failed starts
+	config        string                 // Raw config JSON
+	listenAddrs   []string               // Listen addresses (clients only)
+	serverID      string                 // ID of the server in user access rules (servers) or the server to connect to (clients)
+	platformID    string                 // Platform spec: comma separated IDs tried in order, "@" for the rest by priority (clients only)
+	forcePlatform bool                   // Never switch away from platformID once its retries run out (clients only)
+	retries       *int                   // Overrides every platform's fallback.retries, nil to leave it alone (clients only)
+	server        *engine.TurnableServer // Server instance (nil for clients)
+	client        *engine.TurnableClient // Client instance (nil for servers)
+	status        atomic.Int32           // Current status
+	provider      providers.Provider     // Provider instance (servers only)
+	lifeMu        sync.Mutex             // Serializes start and stop
+	stopped       bool                   // Whether Stop was called
+	unsubscribe   func()                 // Stops the session event feed (servers only)
+	attempt       atomic.Int32           // Failed starts in a row, drives the retry backoff
 
 	usageMu sync.Mutex              // Guards unacked and token
 	unacked map[string]engine.Usage // Collected usage the panel has not confirmed yet (servers only)
@@ -40,13 +45,17 @@ type Instance struct {
 
 // instanceSpec holds everything needed to build an instance
 type instanceSpec struct {
-	id           string   // Instance ID
-	name         string   // Display name
-	config       string   // Raw config
-	autostart    bool     // Start with the service
-	providerUUID string   // Provider UUID, servers only
-	listenAddrs  []string // Listen addresses, clients only
-	server       bool     // Whether this is a server instance
+	id            string   // Instance ID
+	name          string   // Display name
+	config        string   // Raw config
+	autostart     bool     // Start with the service
+	providerUUID  string   // Provider UUID, servers only
+	listenAddrs   []string // Listen addresses, clients only
+	serverID      string   // Server ID in user access rules (servers) or server to connect to (clients)
+	platformID    string   // Platform spec: comma separated IDs tried in order, "@" for the rest by priority, clients only
+	forcePlatform bool     // Never switch away from platformID once its retries run out, clients only
+	retries       *int     // Overrides every platform's fallback.retries, nil to leave it alone, clients only
+	server        bool     // Whether this is a server instance
 }
 
 // meta returns the display name and autostart flag
@@ -67,13 +76,17 @@ func (i *Instance) setMeta(name string, autostart bool) {
 func (i *Instance) spec() instanceSpec {
 	name, autostart := i.meta()
 	return instanceSpec{
-		id:           i.ID,
-		name:         name,
-		config:       i.config,
-		autostart:    autostart,
-		providerUUID: i.ProviderUUID,
-		listenAddrs:  i.listenAddrs,
-		server:       i.server != nil,
+		id:            i.ID,
+		name:          name,
+		config:        i.config,
+		autostart:     autostart,
+		providerUUID:  i.ProviderUUID,
+		listenAddrs:   i.listenAddrs,
+		serverID:      i.serverID,
+		platformID:    i.platformID,
+		forcePlatform: i.forcePlatform,
+		retries:       i.retries,
+		server:        i.server != nil,
 	}
 }
 
@@ -221,7 +234,7 @@ func (i *Instance) GetStatus() pb.InstanceStatus {
 }
 
 // buildServerInstance returns a TurnableServer from a server config and provider
-func buildServerInstance(rawConfig string, provider providers.Provider) (*engine.TurnableServer, error) {
+func buildServerInstance(serverID string, rawConfig string, provider providers.Provider) (*engine.TurnableServer, error) {
 	cfg, err := config.ParseServerConfig([]byte(rawConfig))
 	if err != nil {
 		return nil, fmt.Errorf("parse server config: %w", err)
@@ -231,11 +244,12 @@ func buildServerInstance(rawConfig string, provider providers.Provider) (*engine
 		return nil, fmt.Errorf("validate server config: %w", err)
 	}
 
-	return engine.NewTurnableServer(cfg, provider), nil
+	return engine.NewTurnableServer(serverID, cfg, provider), nil
 }
 
-// buildClientInstance returns a TurnableClient from a client config
-func buildClientInstance(rawConfig string) (*engine.TurnableClient, error) {
+// buildClientInstance returns a TurnableClient from a client config, switching platforms on its
+// own once the current one runs out of retries unless forcePlatform pins it
+func buildClientInstance(rawConfig string, serverID, platformID string, forcePlatform bool, retries *int) (*engine.TurnableClient, error) {
 	cfg, err := config.ParseClientConfig([]byte(rawConfig))
 	if err != nil {
 		return nil, err
@@ -245,7 +259,12 @@ func buildClientInstance(rawConfig string) (*engine.TurnableClient, error) {
 		return nil, fmt.Errorf("validate client config: %w", err)
 	}
 
-	return engine.NewTurnableClient(cfg), nil
+	target, nextTarget, err := cfg.Switcher(serverID, platformID, forcePlatform, retries)
+	if err != nil {
+		return nil, err
+	}
+
+	return engine.NewSwitchingClient(target, nextTarget), nil
 }
 
 // handleValidateServerConfig validates a server config
@@ -284,7 +303,7 @@ func handleConvertClientConfig(req *pb.ConvertClientConfigRequest) (*pb.ConvertC
 	}
 
 	if strings.HasPrefix(strings.TrimSpace(req.Config), "turnable://") {
-		out, err := cfg.ToJSON(false, false)
+		out, err := cfg.ToJSON(false)
 		if err != nil {
 			return nil, fmt.Errorf("convert to json: %w", err)
 		}
@@ -337,6 +356,23 @@ func handleValidateProviderConfig(req *pb.ValidateProviderConfigRequest) *pb.Val
 
 	_ = prov.Stop()
 	return &pb.ValidateProviderConfigResponse{Valid: true}
+}
+
+// listFlagsInfo converts every registered runtime flag into its protobuf form
+func listFlagsInfo() []*pb.FlagInfo {
+	list := flags.List()
+	out := make([]*pb.FlagInfo, len(list))
+	for i, f := range list {
+		out[i] = &pb.FlagInfo{
+			Key:         f.Key,
+			Kind:        f.Kind.String(),
+			Value:       f.Value,
+			Default:     f.Default,
+			Locked:      f.Locked,
+			Description: f.Description,
+		}
+	}
+	return out
 }
 
 // setUnsubscribe stores the function that ends the session event feed, calling it right away if the instance already stopped

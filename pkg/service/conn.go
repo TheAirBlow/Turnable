@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	serviceVersion = uint32(3) // Server protocol version
+	serviceVersion = uint32(4) // Server protocol version
 
 	maxFrameSize       = 8 * 1024 * 1024 // Largest accepted frame after the handshake
 	maxHandshakeFrame  = 16 * 1024       // Largest accepted frame during the handshake

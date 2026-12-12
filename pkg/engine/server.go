@@ -14,8 +14,9 @@ import (
 
 // TurnableServer represents a Turnable server
 type TurnableServer struct {
-	Config   config.Config      // Server config
-	Provider providers.Provider // User and route provider
+	ID       string               // Server ID
+	Config   *config.ServerConfig // Server config
+	Provider providers.Provider   // User and route provider
 
 	running atomic.Bool        // the server is running
 	handler connection.Handler // connection handler
@@ -36,9 +37,10 @@ func (s *TurnableServer) SetLogger(log *slog.Logger) {
 }
 
 // NewTurnableServer creates a new Turnable server from the specified Config and Provider
-func NewTurnableServer(cfg config.Config, provider providers.Provider) *TurnableServer {
+func NewTurnableServer(id string, cfg *config.ServerConfig, provider providers.Provider) *TurnableServer {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &TurnableServer{
+		ID:       id,
 		Config:   cfg,
 		Provider: provider,
 		ctx:      ctx,
@@ -68,16 +70,18 @@ func (s *TurnableServer) Start() error {
 		return fmt.Errorf("failed to validate server config: %w", err)
 	}
 
-	innerCfg := s.Config.GetInner().(config.ServerConfig)
+	if err := s.Config.ValidateUsers(s.ID, s.Provider); err != nil {
+		return fmt.Errorf("failed to validate users: %w", err)
+	}
 
-	connHandler, err := connection.GetHandler(innerCfg.Type)
+	connHandler, err := connection.GetHandler(s.Config.ConnType())
 	if err != nil {
 		return fmt.Errorf("get connection handler: %w", err)
 	}
 
 	connHandler.SetLogger(s.log)
 
-	if err := connHandler.Start(s.Config, s.Provider); err != nil {
+	if err := connHandler.Start(s.ID, s.Config, s.Provider); err != nil {
 		_ = connHandler.Stop()
 		return fmt.Errorf("start handler: %w", err)
 	}

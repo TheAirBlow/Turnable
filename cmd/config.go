@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -17,16 +18,14 @@ import (
 	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/config/providers"
-	"github.com/theairblow/turnable/pkg/connection"
-	"github.com/theairblow/turnable/pkg/connection/direct"
 )
 
 // configGenerateOptions holds CLI flags for the config generate subcommand
 type configGenerateOptions struct {
 	configPath string   // server config path
-	serverId   string   // server ID to generate for
+	servers    []string // server IDs to include, all when empty
 	userUUID   string   // user UUID
-	routeIDs   []string // route IDs to include
+	routeIDs   []string // route IDs to include, all the user can access when empty
 	json       bool     // print JSON instead of a URL
 }
 
@@ -37,11 +36,12 @@ type configKeygenOptions struct {
 
 // configDirectOptions holds CLI flags for the direct relay config subcommand
 type configDirectOptions struct {
-	platformId string // platform ID
-	callId     string // call ID
-	gateway    string // gateway address
-	peers      int    // number of peers
-	json       bool   // print JSON instead of a URL
+	platformId string   // platform ID
+	callId     string   // call ID
+	gateway    string   // gateway address
+	options    []string // extra key=value fields of the platform section
+	peers      int      // number of peers
+	json       bool     // print JSON instead of a URL
 }
 
 // configBootstrapOptions holds CLI flags for the config bootstrap subcommand
@@ -68,20 +68,21 @@ func newConfigGenerateCommand() *cobra.Command {
 	opts := &configGenerateOptions{}
 
 	cmd := &cobra.Command{
-		Use:   "generate <server-id> <user-uuid> <route-id1> [route-id2 ...]",
+		Use:   "generate <user-uuid> [route-id1 route-id2 ...]",
 		Short: "Generates a client config from server config",
+		Long:  "Generates a client config for a user covering every server and platform they can access. Without route IDs, every route the user can access is included.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) < 3 {
-				return errors.New("expected at least 3 positional arguments: <server-id> <user-uuid> <route-id1> [route-id2 ...]")
+			if len(args) < 1 {
+				return errors.New("expected at least 1 positional argument: <user-uuid> [route-id1 route-id2 ...]")
 			}
-			opts.serverId = args[0]
-			opts.userUUID = args[1]
-			opts.routeIDs = args[2:]
+			opts.userUUID = args[0]
+			opts.routeIDs = args[1:]
 			return configMain(opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&opts.configPath, "config", "c", "config.json", "server config JSON file path")
+	cmd.Flags().StringArrayVarP(&opts.servers, "server", "s", nil, "only include this server (repeatable)")
 	cmd.Flags().BoolVarP(&opts.json, "json", "j", false, "output config in json format")
 	return cmd
 }
@@ -109,6 +110,7 @@ func newConfigDirectCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "direct <platform-id> <call-id> <gateway-addr>",
 		Short: "Generates a direct relay connection client config",
+		Long:  "Generates a direct relay connection client config. The platform section gets type=turn and the call ID, extra fields can be added with --option.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 3 {
 				return errors.New("expected exactly 3 positional arguments: <platform-id> <call-id> <gateway-addr>")
@@ -121,6 +123,7 @@ func newConfigDirectCommand() *cobra.Command {
 	}
 
 	cmd.Flags().IntVarP(&opts.peers, "peers", "n", 1, "how many peer connections to use")
+	cmd.Flags().StringArrayVar(&opts.options, "option", nil, "extra key=value field of the platform section (repeatable)")
 	cmd.Flags().BoolVarP(&opts.json, "json", "j", false, "output config in json format")
 	return cmd
 }
@@ -153,71 +156,65 @@ func configMain(opts *configGenerateOptions) error {
 		return fmt.Errorf("failed to parse config json file: %w", err)
 	}
 
-	serverCfg, err := serversCfg.GetServerConfig(opts.serverId)
-	if err != nil {
-		return fmt.Errorf("failed to parse server config for %s: %w", opts.serverId, err)
-	}
-
-	if err = serverCfg.Validate(); err != nil {
-		return fmt.Errorf("failed to validate server config for %s: %w", opts.serverId, err)
-	}
-
-	innerCfg := serverCfg.GetInner().(config.ServerConfig)
-
-	provider, err := serversCfg.GetProvider(innerCfg.Provider)
-	if err != nil {
-		return fmt.Errorf("failed to get provider for %s: %w", innerCfg.Provider, err)
-	}
-
-	defer provider.Stop()
-
-	err = provider.Update(serversCfg.Providers[innerCfg.Provider])
-	if err != nil {
-		return fmt.Errorf("failed to configure provider for %s: %w", innerCfg.Provider, err)
-	}
-
-	connHandler, err := connection.GetHandler(innerCfg.Type)
-	if err != nil {
-		return fmt.Errorf("failed to get handler: %w", err)
-	}
-
-	user, err := provider.GetUser(opts.userUUID)
-	if err != nil {
-		return fmt.Errorf("failed to resolve user: %w", err)
-	}
-
-	routes := make([]*providers.Route, 0, len(opts.routeIDs))
-	for _, rid := range opts.routeIDs {
-		route, err := provider.GetRoute(rid)
-		if err != nil {
-			return fmt.Errorf("failed to resolve route %q: %w", rid, err)
+	if len(opts.servers) > 0 {
+		selected := make(map[string]config.ServerConfig, len(opts.servers))
+		for _, id := range opts.servers {
+			srv, err := serversCfg.GetServerConfig(id)
+			if err != nil {
+				return err
+			}
+			selected[id] = *srv
 		}
-		routes = append(routes, route)
+		serversCfg.Servers = selected
 	}
 
-	clientCfg, err := connHandler.GetClientConfig(serverCfg, user, routes)
+	provs := make(map[string]providers.Provider)
+	for id, srv := range serversCfg.Servers {
+		if err := srv.Validate(); err != nil {
+			return fmt.Errorf("failed to validate server config for %s: %w", id, err)
+		}
+
+		if _, loaded := provs[srv.Provider]; loaded {
+			continue
+		}
+
+		provider, err := serversCfg.GetProvider(srv.Provider)
+		if err != nil {
+			return fmt.Errorf("failed to get provider for %s: %w", srv.Provider, err)
+		}
+		defer provider.Stop()
+
+		if err := provider.Update(serversCfg.Providers[srv.Provider]); err != nil {
+			return fmt.Errorf("failed to configure provider for %s: %w", srv.Provider, err)
+		}
+
+		provs[srv.Provider] = provider
+	}
+
+	clientCfg, err := serversCfg.GenerateClientConfig(provs, opts.userUUID, opts.routeIDs)
 	if err != nil {
 		return fmt.Errorf("failed to generate client config: %w", err)
 	}
 
-	if err := clientCfg.Validate(); err != nil {
-		return fmt.Errorf("failed to validate client config: %w", err)
-	}
+	return printClientConfig(clientCfg, opts.json)
+}
 
-	if opts.json {
-		out, err := clientCfg.ToJSON(false, false)
+// printClientConfig prints a client config as JSON or a URL
+func printClientConfig(cfg *config.ClientConfig, asJSON bool) error {
+	if asJSON {
+		out, err := cfg.ToJSON(false)
 		if err != nil {
 			return err
 		}
 		fmt.Println(string(out))
-	} else {
-		out, err := clientCfg.ToURL()
-		if err != nil {
-			return err
-		}
-		fmt.Println(out)
+		return nil
 	}
 
+	out, err := cfg.ToURL()
+	if err != nil {
+		return err
+	}
+	fmt.Println(out)
 	return nil
 }
 
@@ -249,41 +246,63 @@ func keygenMain(opts *configKeygenOptions) error {
 	return nil
 }
 
+// platformNamespace returns the section namespace a platform's options live under
+func platformNamespace(platformID string) (string, error) {
+	handler, err := common.PlatformsHolder.GetAny(platformID)
+	if err != nil {
+		return "", fmt.Errorf("invalid platform id: %s", platformID)
+	}
+
+	configurer, ok := handler.(config.PlatformConfigurer)
+	if !ok {
+		return "", fmt.Errorf("platform %s has no configurable section", platformID)
+	}
+
+	return configurer.Namespace(), nil
+}
+
 // directConfigMain runs the direct relay config command
 func directConfigMain(opts *configDirectOptions) error {
-	clientCfg := direct.ClientConfig{
-		ClientConfig: config.ClientConfig{
-			UserUUID:   "INSECURE-DIRECT-RELAY",
-			PlatformID: opts.platformId,
-			CallID:     opts.callId,
-			Type:       "direct",
-			Routes: []config.ClientRoute{
-				{RouteID: "direct", Socket: "udp", Transport: "none"},
-			},
+	namespace, err := platformNamespace(opts.platformId)
+	if err != nil {
+		return err
+	}
+
+	section := map[string]any{"type": "turn", "call_id": opts.callId}
+	for _, opt := range opts.options {
+		key, value, ok := strings.Cut(opt, "=")
+		if !ok {
+			return fmt.Errorf("%q is not key=value", opt)
+		}
+		section[key] = value
+	}
+
+	entry := config.PlatformEntry{Platform: opts.platformId, Sections: config.Sections{}}
+	for ns, v := range map[string]any{namespace: section, "turn": config.TurnSection{Peers: opts.peers}} {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		entry.Sections[ns] = raw
+	}
+
+	directPlatforms := config.NewPlatformMap()
+	directPlatforms.Set("direct", entry)
+
+	clientCfg := &config.ClientConfig{
+		Type: config.TypeDirect,
+		Servers: map[string]config.ClientServer{
+			"direct": {Platforms: directPlatforms, Gateway: opts.gateway},
 		},
-		Gateway: opts.gateway,
-		Peers:   opts.peers,
+		UUID:   config.DirectUserUUID,
+		Routes: map[string]config.ClientRoute{"direct": {Socket: "udp", Transport: "none"}},
 	}
 
 	if err := clientCfg.Validate(); err != nil {
 		return fmt.Errorf("failed to validate client config: %w", err)
 	}
 
-	if opts.json {
-		out, err := clientCfg.ToJSON(false, false)
-		if err != nil {
-			return err
-		}
-		fmt.Println(string(out))
-	} else {
-		out, err := clientCfg.ToURL()
-		if err != nil {
-			return err
-		}
-		fmt.Println(out)
-	}
-
-	return nil
+	return printClientConfig(clientCfg, opts.json)
 }
 
 // prompt asks msg and returns the answer, or def when empty
@@ -478,126 +497,138 @@ func bootstrapServerMain(opts *configBootstrapOptions) error {
 func configureProvider(r *bufio.Reader, index int) (string, map[string]any, error) {
 	fmt.Printf("--- Provider #%d ---\n", index)
 	providerType := promptChoice(r, "Provider type", []string{"raw", "json"}, "raw")
-
-	var providerCfg map[string]any
-	var providerID string
+	providerID := prompt(r, "Provider ID", fmt.Sprintf("provider_%d", index))
 
 	if providerType == "json" {
-		providerID = prompt(r, "Provider ID", fmt.Sprintf("provider_%d", index))
 		jsonPath := prompt(r, "Path to provider JSON file", "provider.json")
-		providerCfg = map[string]any{
-			"type": "json",
-			"path": jsonPath,
-		}
-	} else {
-		providerID = prompt(r, "Provider ID", fmt.Sprintf("provider_%d", index))
-
-		fmt.Println()
-		addRouteStr := promptChoice(r, "Add a route now?", []string{"yes", "no"}, "yes")
-
-		var routes []providers.Route
-		for addRouteStr == "yes" {
-			fmt.Println()
-			routeID := promptRequired(r, "Route ID")
-			address := promptIP(r, "Destination IP address")
-			port := promptPort(r, "Destination port", 51820)
-			socket := promptChoice(r, "Socket type", []string{"udp", "tcp"}, "udp")
-
-			transports := common.TransportsHolder.List()
-			if len(transports) == 0 {
-				transports = []string{"none"}
-			}
-
-			transport := "none"
-			if socket == "tcp" {
-				transport = promptChoice(r, "Transport", transports, transports[0])
-			} else {
-				transport = promptChoice(r, "Transport", transports, "none")
-			}
-
-			encryption := promptChoice(r, "Encryption mode", []string{"handshake", "full"}, "handshake")
-			displayName := prompt(r, "Display name for generated client configs", routeID)
-
-			routes = append(routes, providers.Route{
-				ID:         routeID,
-				Address:    address,
-				Port:       port,
-				Socket:     socket,
-				Transport:  transport,
-				Encryption: encryption,
-				Name:       displayName,
-			})
-
-			fmt.Printf("* Route %q added\n\n", routeID)
-			addRouteStr = promptChoice(r, "Add another route?", []string{"yes", "no"}, "no")
-		}
-
-		fmt.Println()
-		addUserStr := promptChoice(r, "Add a user now?", []string{"yes", "no"}, "yes")
-
-		var users []providers.User
-		var routeIDs []string
-		for _, r := range routes {
-			routeIDs = append(routeIDs, r.ID)
-		}
-
-		for addUserStr == "yes" {
-			fmt.Println()
-
-			var userUUID string
-			for {
-				userUUID = prompt(r, "User UUID (leave empty to auto-generate)", "")
-				if userUUID == "" {
-					userUUID = uuid.New().String()
-					fmt.Printf("* Auto-generated UUID: %s\n\n", userUUID)
-				} else if _, err := uuid.Parse(userUUID); err != nil {
-					fmt.Println("* Invalid UUID")
-					continue
-				}
-
-				break
-			}
-
-			fmt.Printf("Available routes: %s\n", strings.Join(routeIDs, ", "))
-			allowedRaw := prompt(r, "Allowed routes (comma-separated, empty = all)", "")
-
-			var allowedRoutes []string
-			if strings.TrimSpace(allowedRaw) == "" {
-				allowedRoutes = append([]string(nil), routeIDs...)
-			} else {
-				for _, rid := range strings.Split(allowedRaw, ",") {
-					if rid = strings.TrimSpace(rid); rid != "" {
-						allowedRoutes = append(allowedRoutes, rid)
-					}
-				}
-			}
-
-			connections := common.ConnectionsHolder.List()
-			connType := promptChoice(r, "Connection type", connections, "relay")
-
-			peers := promptInt(r, "Peer connections per session", 1)
-			forceTurnStr := promptChoice(r, "Force TURN in P2P mode?", []string{"yes", "no"}, "no")
-
-			users = append(users, providers.User{
-				UUID:          userUUID,
-				AllowedRoutes: allowedRoutes,
-				Type:          connType,
-				Peers:         peers,
-				ForceTurn:     forceTurnStr == "yes",
-			})
-
-			fmt.Printf("* User %s added\n\n", userUUID)
-			addUserStr = promptChoice(r, "Add another user?", []string{"yes", "no"}, "no")
-		}
-
-		providerCfg = map[string]any{
-			"type":   "raw",
-			"routes": routes,
-			"users":  users,
-		}
+		return providerID, map[string]any{"type": "json", "path": jsonPath}, nil
 	}
 
-	return providerID, providerCfg, nil
+	fmt.Println()
+	addRouteStr := promptChoice(r, "Add a route now?", []string{"yes", "no"}, "yes")
+
+	routes := map[string]providers.Route{}
+	for addRouteStr == "yes" {
+		fmt.Println()
+		routeID := promptRequired(r, "Route ID")
+		address := promptIP(r, "Destination IP address")
+		port := promptPort(r, "Destination port", 51820)
+		socket := promptChoice(r, "Socket type", []string{"udp", "tcp"}, "udp")
+
+		transports := append([]string{"mpath"}, common.TransportsHolder.List()...)
+		transport := promptChoice(r, "Transport", transports, "mpath")
+		if transport == "mpath" {
+			transport = ""
+		}
+
+		portHint := promptIntAtLeast(r, "Local port suggested to clients (0 = none)", 0, 0)
+		public := promptChoice(r, "Available to every user?", []string{"yes", "no"}, "no") == "yes"
+		displayName := prompt(r, "Display name for generated client configs", routeID)
+
+		routes[routeID] = providers.Route{
+			Target:    net.JoinHostPort(address, strconv.Itoa(port)),
+			Socket:    socket,
+			Transport: transport,
+			PortHint:  portHint,
+			Name:      providers.Name{Singular: displayName},
+			Public:    public,
+		}
+
+		fmt.Printf("* Route %q added\n\n", routeID)
+		addRouteStr = promptChoice(r, "Add another route?", []string{"yes", "no"}, "no")
+	}
+
+	fmt.Println()
+	addUserStr := promptChoice(r, "Add a user now?", []string{"yes", "no"}, "yes")
+
+	var routeIDs []string
+	for id := range routes {
+		routeIDs = append(routeIDs, id)
+	}
+	sort.Strings(routeIDs)
+
+	users := map[string]providers.User{}
+	for addUserStr == "yes" {
+		fmt.Println()
+
+		var userUUID string
+		for {
+			userUUID = prompt(r, "User UUID (leave empty to auto-generate)", "")
+			if userUUID == "" {
+				userUUID = uuid.New().String()
+				fmt.Printf("* Auto-generated UUID: %s\n\n", userUUID)
+			} else if _, err := uuid.Parse(userUUID); err != nil {
+				fmt.Println("* Invalid UUID")
+				continue
+			}
+
+			break
+		}
+
+		fmt.Printf("Available routes: %s\n", strings.Join(routeIDs, ", "))
+		allowedRaw := prompt(r, "Allowed routes (comma-separated, empty = all)", "")
+
+		var allowedRoutes []string
+		if strings.TrimSpace(allowedRaw) == "" {
+			allowedRoutes = append([]string(nil), routeIDs...)
+		} else {
+			for _, rid := range strings.Split(allowedRaw, ",") {
+				if rid = strings.TrimSpace(rid); rid != "" {
+					allowedRoutes = append(allowedRoutes, rid)
+				}
+			}
+		}
+
+		users[userUUID] = providers.User{Routes: providers.Access{Allowed: allowedRoutes}}
+
+		fmt.Printf("* User %s added\n\n", userUUID)
+		addUserStr = promptChoice(r, "Add another user?", []string{"yes", "no"}, "no")
+	}
+
+	return providerID, map[string]any{"type": "raw", "routes": routes, "users": users}, nil
+}
+
+// configurePlatform prompts the user to configure one platform entry of a server
+func configurePlatform(r *bufio.Reader, index int) (string, config.PlatformEntry, error) {
+	fmt.Printf("--- Platform #%d ---\n", index)
+
+	platforms := common.PlatformsHolder.List()
+	fmt.Printf("Available platforms: %s\n", strings.Join(platforms, ", "))
+	platformID := promptChoice(r, "Platform ID", platforms, platforms[0])
+	entryID := prompt(r, "Platform entry ID", fmt.Sprintf("%s-%d", strings.Split(platformID, ".")[0], index))
+
+	namespace, err := platformNamespace(platformID)
+	if err != nil {
+		return "", config.PlatformEntry{}, err
+	}
+
+	section := map[string]any{
+		"type":    promptChoice(r, "Call mode", []string{"turn", "sfu"}, "turn"),
+		"call_id": promptRequired(r, "Call ID"),
+	}
+
+	entry := config.PlatformEntry{
+		Platform:   platformID,
+		Public:     promptChoice(r, "Available to every user?", []string{"yes", "no"}, "yes") == "yes",
+		Encryption: promptChoice(r, "Encryption mode for legacy transports", []string{"handshake", "full"}, "handshake"),
+		Name:       prompt(r, "Display name for generated client configs", entryID),
+		Sections:   config.Sections{},
+	}
+
+	sections := map[string]any{namespace: section}
+	if peers := promptInt(r, "Peer connections per session", 1); peers > 1 {
+		sections["turn"] = config.TurnSection{Peers: peers}
+	}
+
+	for ns, v := range sections {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return "", entry, err
+		}
+		entry.Sections[ns] = raw
+	}
+
+	return entryID, entry, nil
 }
 
 // configureRelayServer prompts the user to configure a relay server and returns its ID and config
@@ -605,10 +636,20 @@ func configureRelayServer(r *bufio.Reader, providerIDs []string, index int) (str
 	fmt.Printf("--- Relay Server #%d ---\n", index)
 	serverID := prompt(r, "Server ID", fmt.Sprintf("server_%d", index))
 
-	platforms := common.PlatformsHolder.List()
-	fmt.Printf("Available platforms: %s\n", strings.Join(platforms, ", "))
-	platformID := promptChoice(r, "Platform ID", platforms, platforms[0])
-	callID := promptRequired(r, "Call ID")
+	entries := config.NewPlatformMap()
+	for i := 1; ; i++ {
+		fmt.Println()
+		entryID, entry, err := configurePlatform(r, i)
+		if err != nil {
+			return "", nil, err
+		}
+		entries.Set(entryID, entry)
+		fmt.Printf("* Platform %q added\n\n", entryID)
+
+		if promptChoice(r, "Add another platform?", []string{"yes", "no"}, "no") != "yes" {
+			break
+		}
+	}
 
 	dk, err := mlkem.GenerateKey768()
 	if err != nil {
@@ -618,7 +659,7 @@ func configureRelayServer(r *bufio.Reader, providerIDs []string, index int) (str
 	pubKey := base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes())
 
 	fmt.Println()
-	publicIP := promptIP(r, "Server public IP")
+	gateway := promptIP(r, "Server public IP (gateway)")
 	listenPort := promptPort(r, "Server UDP listen port", 56000)
 	listenAddr := net.JoinHostPort("0.0.0.0", strconv.Itoa(listenPort))
 
@@ -631,17 +672,18 @@ func configureRelayServer(r *bufio.Reader, providerIDs []string, index int) (str
 
 	fmt.Println()
 	providerID := promptChoice(r, "Provider to use", providerIDs, providerIDs[0])
+	public := promptChoice(r, "Available to every user?", []string{"yes", "no"}, "yes") == "yes"
 
 	serverCfg := map[string]any{
 		"type":        "relay",
 		"provider":    providerID,
-		"platform_id": platformID,
-		"call_id":     callID,
+		"public":      public,
+		"platforms":   entries,
 		"pub_key":     pubKey,
 		"priv_key":    privKey,
 		"proto":       proto,
 		"cloak":       cloak,
-		"public_ip":   publicIP,
+		"gateway":     gateway,
 		"listen_addr": listenAddr,
 	}
 

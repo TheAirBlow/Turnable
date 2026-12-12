@@ -3,6 +3,7 @@ package direct
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"sync"
@@ -20,7 +21,7 @@ type Handler struct {
 
 	cancel          context.CancelFunc      // cancels the current session
 	peerConn        *connection.PeerConn    // peer aggregator
-	clientConfig    *ClientConfig           // config being connected with
+	clientConfig    *config.ClientTarget    // config being connected with
 	reconnecting    atomic.Bool             // a full reconnect is running
 	reconnectMu     sync.Mutex              // serializes session setup
 	stateMu         sync.RWMutex            // guards the client state
@@ -43,7 +44,7 @@ func (D *Handler) SetLogger(log *slog.Logger) {
 func (D *Handler) ID() string { return "direct" }
 
 // Start starts the server listener
-func (D *Handler) Start(_ config.Config, _ providers.Provider) error {
+func (D *Handler) Start(_ string, _ *config.ServerConfig, _ providers.Provider) error {
 	return errors.New("direct handler does not support server mode")
 }
 
@@ -58,7 +59,7 @@ func (D *Handler) AcceptClients(_ context.Context) (<-chan connection.ServerClie
 }
 
 // Connect connects to a remote server, returning a channel of connectivity transitions
-func (D *Handler) Connect(rawConfig config.Config) (<-chan connection.ConnectEvent, error) {
+func (D *Handler) Connect(cfg *config.ClientTarget) (<-chan connection.ConnectEvent, error) {
 	if !D.running.CompareAndSwap(false, true) {
 		return nil, errors.New("already running")
 	}
@@ -73,14 +74,12 @@ func (D *Handler) Connect(rawConfig config.Config) (<-chan connection.ConnectEve
 		}
 	}()
 
-	cfg, ok := rawConfig.(*ClientConfig)
-	if !ok {
-		return nil, errors.New("invalid config instance")
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 
-	err := cfg.Validate()
-	if err != nil {
-		return nil, err
+	if cfg.Type != config.TypeDirect {
+		return nil, fmt.Errorf("invalid type: %s (must be direct)", cfg.Type)
 	}
 
 	D.log.Warn("using a direct connection is dangerous, please reconsider!")
@@ -94,7 +93,7 @@ func (D *Handler) Connect(rawConfig config.Config) (<-chan connection.ConnectEve
 	D.events = events
 	D.stateMu.Unlock()
 
-	connection.RunReconnectLoop(reconnectCtx, D.log, &D.reconnecting, events, "initial connect", D.connectSession)
+	connection.RunReconnectLoop(reconnectCtx, D.log, &D.reconnecting, events, "initial connect", cfg.Server.Fallback.Retries, D.connectSession)
 
 	success = true
 	return events.Chan(), nil

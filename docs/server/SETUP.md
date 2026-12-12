@@ -23,40 +23,45 @@ Create a `config.json` file with your servers and providers:
 {
   "servers": {
     "main": {
-      "type": "relay",
-      "platform_id": "vk.com",
-      "call_id": "123456789",
+      "platforms": {
+        "vk-turn": {
+          "platform": "vk.com",
+          "vk": {
+            "type": "turn",
+            "call_id": "123456789"
+          },
+          "turn": {
+            "peers": 5
+          },
+          "public": true
+        }
+      },
       "pub_key": "BWEx0ygunbFJFCrIN...",
       "priv_key": "whH/S/GPFJ37zGv8n...",
-      "proto": "dtls",
       "listen_addr": "0.0.0.0:56000",
-      "public_ip": "203.0.113.45",
-      "cloak": "none",
-      "provider": "provider_main"
+      "gateway": "203.0.113.45",
+      "provider": "provider_main",
+      "proto": "dtls",
+      "public": true
     }
   },
   "providers": {
     "provider_main": {
       "type": "raw",
-      "routes": [
-        {
-          "id": "https",
-          "address": "127.0.0.1",
-          "port": 443,
+      "routes": {
+        "https": {
+          "target": "127.0.0.1:443",
           "socket": "tcp",
-          "transport": "kcp",
-          "encryption": "handshake",
           "name": "HTTPS Server"
         }
-      ],
-      "users": [
-        {
-          "uuid": "550e8400-e29b-41d4-a716-446655440000",
-          "allowed_routes": ["https"],
-          "type": "relay",
-          "peers": 5
+      },
+      "users": {
+        "550e8400-e29b-41d4-a716-446655440000": {
+          "routes": {
+            "allowed": ["https"]
+          }
         }
-      ]
+      }
     }
   }
 }
@@ -78,12 +83,13 @@ Available flags:
 ### 4. Generate client configs
 Create a config for each user:
 ```bash
-./turnable config generate <server-id> <user-uuid> <route-id1> [route-id2 ...]
+./turnable config generate <user-uuid> [route-id1 route-id2 ...]
 ```
 
 Flags:
 ```
 -c, --config string   server config JSON file path (default "config.json")
+-s, --server string   only include this server (repeatable)
 -j, --json            output config in json format
 ```
 

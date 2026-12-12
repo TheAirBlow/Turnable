@@ -9,13 +9,31 @@ import (
 	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/config/providers"
+	"github.com/theairblow/turnable/pkg/flags"
 )
+
+func init() {
+	flags.Register(flags.Def{
+		Key:         "quit_after_auth",
+		Kind:        flags.KindBool,
+		Default:     "false",
+		Description: "exit with code 0 as soon as platform authorization succeeds",
+	})
+}
+
+// QuitAfterAuth reports whether the process should exit right after platform authorization succeeds
+func QuitAfterAuth() bool {
+	return flags.Bool("quit_after_auth")
+}
 
 // ErrReconnecting is returned when a full reconnect is in progress
 var ErrReconnecting = errors.New("full reconnect is in progress")
 
 // ErrFatal marks a server authorization rejection that must not be retried
 var ErrFatal = errors.New("server rejected authorization")
+
+// ErrRetriesExhausted marks a reconnect loop giving up after its platform's configured retry limit
+var ErrRetriesExhausted = errors.New("maximum reconnect retries exhausted")
 
 // ConnectEvent reports a connectivity transition emitted by a Handler's reconnect loop
 type ConnectEvent struct {
@@ -25,18 +43,15 @@ type ConnectEvent struct {
 
 // Handler represents a connection handler
 type Handler interface {
-	ID() string                                                                                                      // Returns the unique ID of this handler
-	GetBlankServerConfig() config.Config                                                                             // Returns a blank server config struct
-	GetBlankClientConfig() config.Config                                                                             // Returns a blank client config struct
-	GetClientConfig(serverCfg config.Config, user *providers.User, routes []*providers.Route) (config.Config, error) // Returns a client config for the specified user and routes
-	Start(rawConfig config.Config, provider providers.Provider) error                                                // Starts the server listener
-	Stop() error                                                                                                     // Stops the server listener
-	AcceptClients(ctx context.Context) (<-chan ServerClient, error)                                                  // Accepts and emits new authenticated server clients
-	Connect(rawConfig config.Config) (<-chan ConnectEvent, error)                                                    // Connects to a remote server, streaming connectivity transitions until the loop gives up for good
-	OpenChannel(routeIdx byte) (net.Conn, error)                                                                     // Opens a new logical data channel for the given route index
-	Disconnect() error                                                                                               // Gracefully disconnects from the current remote server
-	Close() error                                                                                                    // Forcibly closes the current remove server connection
-	SetLogger(log *slog.Logger)                                                                                      // Changes the slog logger instance
+	ID() string                                                                         // Returns the unique ID of this handler
+	Start(serverID string, cfg *config.ServerConfig, provider providers.Provider) error // Starts the server listener
+	Stop() error                                                                        // Stops the server listener
+	AcceptClients(ctx context.Context) (<-chan ServerClient, error)                     // Accepts and emits new authenticated server clients
+	Connect(target *config.ClientTarget) (<-chan ConnectEvent, error)                   // Connects to a remote server, streaming connectivity transitions until the loop gives up for good
+	OpenChannel(routeIdx byte) (net.Conn, error)                                        // Opens a new logical data channel for the given route index
+	Disconnect() error                                                                  // Gracefully disconnects from the current remote server
+	Close() error                                                                       // Forcibly closes the current remove server connection
+	SetLogger(log *slog.Logger)                                                         // Changes the slog logger instance
 }
 
 // ServerClient represents a server client

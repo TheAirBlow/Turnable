@@ -55,7 +55,7 @@ func (S *SocketHandler) Open(ctx context.Context, socketType string, listenAddr 
 
 // Connect dials a remote TCP or UDP address from the route
 func (S *SocketHandler) Connect(ctx context.Context, route *providers.Route) (net.Conn, error) {
-	address := net.JoinHostPort(route.Address, fmt.Sprintf("%d", route.Port))
+	address := route.Target
 	conn, err := common.ResolverDialContext()(ctx, strings.ToLower(route.Socket), address)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to %s route: %w", route.Socket, err)

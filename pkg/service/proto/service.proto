@@ -90,6 +90,7 @@ message StartServerRequest {
   string name = 3;
   bool autostart = 4;
   string provider_uuid = 5;
+  string server_id = 6;
 }
 
 // StartServerResponse carries the new server instance ID or an error
@@ -105,6 +106,10 @@ message StartClientRequest {
   string instance_id = 3;
   string name = 4;
   bool autostart = 5;
+  string server_id = 6;
+  string platform_id = 7; // comma separated platform IDs tried in that order, "@" for the rest by priority, empty for "@" alone
+  bool force_platform = 8; // never switch away from the first picked platform once its retries run out
+  optional int32 retries = 9; // overrides every platform's fallback.retries
 }
 
 // StartClientResponse carries the new client instance ID or an error
@@ -267,21 +272,41 @@ message ValidateProviderConfigResponse {
 // RouteInfo describes a route managed by a provider
 message RouteInfo {
   string id = 1;
-  string address = 2;
-  int32 port = 3;
-  string socket = 4;
-  string transport = 5;
-  string encryption = 6;
-  string name = 7;
+  string target = 2;
+  string socket = 3;
+  string transport = 4;
+  int32 port_hint = 5;
+  string name = 6;
+  NameMultipleInfo name_multiple = 7;
+  bool public = 8;
+}
+
+// NameMultipleInfo describes how a route's name is combined with others in a multi-route config
+message NameMultipleInfo {
+  string strategy = 1;
+  string delimiter = 2;
+  int32 priority = 3;
+  string override = 4;
+}
+
+// AccessInfo describes a per-user allowlist, denylist and overrides; overrides map IDs to JSON merge patches
+message AccessInfo {
+  repeated string allowed = 1;
+  repeated string disallowed = 2;
+  map<string, string> overrides = 3;
+}
+
+// ServerAccessInfo describes a user's platform access on one server
+message ServerAccessInfo {
+  string server_id = 1;
+  AccessInfo access = 2;
 }
 
 // UserInfo describes a user managed by a provider
 message UserInfo {
   string uuid = 1;
-  repeated string allowed_routes = 2;
-  string type = 3;
-  bool forceturn = 4;
-  int32 peers = 5;
+  AccessInfo routes = 2;
+  repeated ServerAccessInfo servers = 3;
 }
 
 // AddProviderRouteRequest adds a route to a provider
@@ -463,6 +488,35 @@ message SessionEvent {
   int32 online = 9; // live tunnels of the user afterwards
 }
 
+// FlagInfo describes one registered runtime flag, see pkg/flags
+message FlagInfo {
+  string key = 1;
+  string kind = 2; // "bool", "int" or "string"
+  string value = 3;
+  string default = 4;
+  bool locked = 5; // forced by the service and not editable live
+  string description = 6;
+}
+
+// ListFlagsRequest requests every registered runtime flag
+message ListFlagsRequest {}
+
+// ListFlagsResponse carries every registered runtime flag
+message ListFlagsResponse {
+  repeated FlagInfo flags = 1;
+}
+
+// SetFlagRequest sets one runtime flag's value live; bare bool flags are set with value "true"
+message SetFlagRequest {
+  string key = 1;
+  string value = 2;
+}
+
+// SetFlagResponse is sent in reply to SetFlagRequest
+message SetFlagResponse {
+  string error = 1;
+}
+
 // ErrorResponse returns a fatal protocol-level error
 message ErrorResponse {
   string message = 1;
@@ -498,6 +552,8 @@ message Request {
     RestartInstanceRequest restart_instance = 29;
     UpdateInstanceRequest update_instance = 30;
     UpdateProviderRequest update_provider = 31;
+    ListFlagsRequest list_flags = 32;
+    SetFlagRequest set_flag = 33;
   }
 }
 
@@ -534,5 +590,7 @@ message Response {
     RestartInstanceResponse restart_instance = 33;
     UpdateInstanceResponse update_instance = 34;
     UpdateProviderResponse update_provider = 35;
+    ListFlagsResponse list_flags = 36;
+    SetFlagResponse set_flag = 37;
   }
 }

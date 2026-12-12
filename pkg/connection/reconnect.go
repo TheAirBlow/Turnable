@@ -3,6 +3,7 @@ package connection
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -132,8 +133,9 @@ func isTransientNetworkError(err error) bool {
 	return false
 }
 
-// RunReconnectLoop retries connect until it succeeds, backing off or giving up by error class; ctx must outlive sessions, since connect may cancel the current one
-func RunReconnectLoop(ctx context.Context, log *slog.Logger, reconnecting *atomic.Bool, events *EventStream, reason string, connect func() error) {
+// RunReconnectLoop retries connect until it succeeds, backing off or giving up by error class or
+// after maxRetries consecutive failures (-1 retries forever); ctx must outlive sessions, since connect may cancel the current one
+func RunReconnectLoop(ctx context.Context, log *slog.Logger, reconnecting *atomic.Bool, events *EventStream, reason string, maxRetries int, connect func() error) {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -150,6 +152,7 @@ func RunReconnectLoop(ctx context.Context, log *slog.Logger, reconnecting *atomi
 		}
 
 		delay := ReconnectBackoffInit
+		failures := 0
 		for {
 			err := connect()
 			if err == nil {
@@ -158,10 +161,22 @@ func RunReconnectLoop(ctx context.Context, log *slog.Logger, reconnecting *atomi
 			}
 
 			action := classifyReconnectError(err)
-			events.Publish(ConnectEvent{Connected: false, Err: err})
+			failures++
+			exhausted := action != reconnectFatal && maxRetries >= 0 && failures > maxRetries
+			reported := err
+			if exhausted {
+				reported = fmt.Errorf("%w: %w", ErrRetriesExhausted, err)
+			}
+			events.Publish(ConnectEvent{Connected: false, Err: reported})
 
 			if action == reconnectFatal {
 				log.Error("reconnect stopped: fatal error", "error", err)
+				events.Close()
+				return
+			}
+
+			if exhausted {
+				log.Error("reconnect stopped: retries exhausted", "retries", maxRetries, "error", err)
 				events.Close()
 				return
 			}

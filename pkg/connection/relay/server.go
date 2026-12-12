@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/theairblow/turnable/pkg/config"
 	"net"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 func (D *Handler) handleIncomingPeer(
 	ctx context.Context,
 	client protocol.ServerClient,
-	serverCfg *ServerConfig,
+	serverCfg *config.ServerConfig,
 	out chan<- connection.ServerClient,
 ) error {
 	_ = client.Conn.SetDeadline(time.Now().Add(relayHandshakeTimeout))
@@ -74,7 +75,7 @@ func (D *Handler) handlePrimaryPeer(
 	client protocol.ServerClient,
 	encConn *connection.EncryptedConn,
 	helloPayload []byte,
-	serverCfg *ServerConfig,
+	serverCfg *config.ServerConfig,
 	out chan<- connection.ServerClient,
 ) error {
 	configJSON, err := parsePrimaryHello(helloPayload)
@@ -112,7 +113,7 @@ func (D *Handler) handlePrimaryPeer(
 		peerConn: peerConn,
 		userUUID: clientCfg.UserUUID,
 		routes:   routes,
-		fullEnc:  clientCfg.Encryption == "full",
+		fullEnc:  clientCfg.Encryption == config.EncryptionFull,
 	}
 
 	actual, loaded := D.sessions.LoadOrStore(sessionUUIDStr, newSess)
@@ -131,7 +132,7 @@ func (D *Handler) handlePrimaryPeer(
 	defer D.sessions.Delete(sessionUUIDStr)
 
 	var peer0 net.Conn
-	if clientCfg.Encryption == "full" {
+	if clientCfg.Encryption == config.EncryptionFull {
 		peer0 = encConn
 	} else {
 		peer0 = client.Conn
@@ -149,7 +150,8 @@ func (D *Handler) handlePrimaryPeer(
 	newSess.muxServer.Store(muxServer)
 	muxServer.SetLogger(sessionLog)
 
-	platformHandler, err := platform.GetHandler(serverCfg.PlatformID)
+	platformEntry, _ := serverCfg.Platforms.Get(clientCfg.Platform)
+	platformHandler, err := platform.NewHandler(platformEntry)
 	if err != nil {
 		return err
 	}
@@ -179,7 +181,7 @@ func (D *Handler) handlePrimaryPeer(
 
 		transportID := clientCfg.Routes[routeIdx].Transport
 		if transportID == "" {
-			transportID = "none"
+			transportID = "mpath"
 		}
 		transportHandler, wrapErr := transport.GetHandler(transportID)
 		if wrapErr != nil {

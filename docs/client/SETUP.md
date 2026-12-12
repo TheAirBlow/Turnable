@@ -10,6 +10,8 @@ Keep in mind that Turnable is just a tunnel, you still need a VPN or proxy clien
 ### 1. Get a client config
 Ask the server operator for a config file or generate one yourself. You'll receive a JSON file or a turnable:// URL.
 
+If the config offers several servers or platforms, the client picks one automatically (see [Choosing a Server and Platform](CONFIG.md#choosing-a-server-and-platform)). Pass `--server` and `--platform` to narrow that down, or `--platform list` to print every choice.
+
 ### 2. Run the client
 ```bash
 ./turnable client -l 127.0.0.1:1080 <config-file-or-url>
@@ -23,8 +25,13 @@ Point your VPN or proxy client to the address where Turnable is listening. That'
 ## Command flags
 ```
 -l, --listen string    local TCP/UDP listen address (ip:port) (default "127.0.0.1:0")
+-s, --server string    server to connect to
+-p, --platform string  comma separated platform IDs tried in that order, "@" for the rest by priority, or "list" to print every available one
+    --force-platform   never switch to another platform once this one runs out of retries
+-r, --retries int      override every platform's fallback.retries (-1 retries forever)
 -i, --no-interactive   disable interactive mode (does not open the browser for captchas)
 -V, --verbose          enable verbose debug logging
+-f, --flag strings     set a runtime flag as key=value (see ../REFERENCE.md#runtime-flags)
 ```
 
 The `[config]` argument is a configuration URL, a path to a JSON file, or a path to a text file holding a single-line URL. It defaults to `config.json`. An `http(s)://` subscription URL (or a file holding one) is also accepted in interactive mode: the client shows the subscription details and lets you pick a connection.
@@ -41,18 +48,19 @@ It replaces the executable with the latest release. It refuses to run on dev bui
 -c, --clean   remove leftover update files and exit
 ```
 
-Each route listens on the port you pass with `-l`. When you pass none for a route, or port `0`, it uses the port the config suggests in `ports`, then the first address's port plus the route's index, then `10800` plus the route's index. Every route reuses the first address's host, so `-l 0.0.0.0:0` exposes all routes on the network with the suggested ports.
+Each route listens on the port you pass with `-l`. When you pass none for a route, or port `0`, it uses the port the config suggests in `port_hint`, then the first address's port plus the route's index, then `10800` plus the route's index. Every route reuses the first address's host, so `-l 0.0.0.0:0` exposes all routes on the network with the suggested ports.
 
 ## Direct relay to a UDP server
 If you want to connect directly to a server without a Turnable server intermediary, you can generate a direct config:
 
 ```bash
-./turnable config direct <platform-id> <call-id> <username> <gateway-addr> -n [peers]
+./turnable config direct <platform-id> <call-id> <gateway-addr> -n [peers]
 ```
 
 Flags:
 ```
--n, --peers int   how many peer connections to use (default 1)
+-n, --peers int      how many peer connections to use (default 1)
+    --option string   extra key=value field of the platform section (repeatable)
 -j, --json        output config in json format
 ```
 

@@ -11,6 +11,7 @@ import (
 	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/engine"
+	"github.com/theairblow/turnable/pkg/flags"
 )
 
 // serverOptions holds CLI flags for the server subcommand
@@ -42,7 +43,9 @@ func serverMain(opts *serverOptions) error {
 		common.SetLogLevel(int(slog.LevelDebug))
 	}
 
-	config.Options.Interactive = false
+	if err := flags.Set("non_interactive", "true"); err != nil {
+		return err
+	}
 
 	configData, err := os.ReadFile(opts.configPath)
 	if err != nil {
@@ -64,18 +67,17 @@ func serverMain(opts *serverOptions) error {
 			return fmt.Errorf("failed to get config for server %q: %w", serverKey, err)
 		}
 
-		innerCfg := serverConfig.GetInner().(config.ServerConfig)
-		providerConfig, err := serversConfig.GetProvider(innerCfg.Provider)
+		providerConfig, err := serversConfig.GetProvider(serverConfig.Provider)
 		if err != nil {
 			return fmt.Errorf("failed to get provider for server %q: %w", serverKey, err)
 		}
 
-		providerData := serversConfig.Providers[innerCfg.Provider]
+		providerData := serversConfig.Providers[serverConfig.Provider]
 		if err := providerConfig.Update(providerData); err != nil {
 			return fmt.Errorf("failed to update provider for server %q: %w", serverKey, err)
 		}
 
-		server := engine.NewTurnableServer(serverConfig, providerConfig)
+		server := engine.NewTurnableServer(serverKey, serverConfig, providerConfig)
 		if err := server.Start(); err != nil {
 			return fmt.Errorf("failed to start server %q: %w", serverKey, err)
 		}

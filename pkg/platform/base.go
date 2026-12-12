@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/theairblow/turnable/pkg/common"
+	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/protocol"
 )
 
@@ -14,7 +15,7 @@ type Handler interface {
 	ID() string                                                        // Returns the unique ID of this handler
 	GetConfig() Config                                                 // Returns the platform configuration
 	GetTURNInfo() []protocol.TURNInfo                                  // Returns the latest TURN server credentials
-	Authorize(callID string, username string) error                    // Authorizes with the platform's servers
+	Authorize() error                                                  // Authorizes with the platform's servers using the configured section
 	Connect() error                                                    // Connects to the signaling server
 	Disconnect() error                                                 // Gracefully disconnects from the signaling server
 	Close() error                                                      // Forcibly closes the current signaling connection
@@ -116,4 +117,20 @@ func ListHandlers() []string {
 // HandlerExists checks whether a platform Handler with specified string ID exists
 func HandlerExists(name string) bool {
 	return Handlers.Exists(name)
+}
+
+// NewHandler creates the handler of an entry's platform and applies the entry's sections to it
+func NewHandler(entry config.PlatformEntry) (Handler, error) {
+	handler, err := Handlers.Get(entry.Platform)
+	if err != nil {
+		return nil, err
+	}
+
+	if configurer, ok := handler.(config.PlatformConfigurer); ok {
+		if err := configurer.Configure(entry.Sections); err != nil {
+			return nil, err
+		}
+	}
+
+	return handler, nil
 }

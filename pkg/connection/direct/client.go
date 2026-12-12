@@ -43,7 +43,7 @@ func (D *Handler) connectSession() error {
 		return errors.New("direct: reconnect context is not available")
 	}
 
-	platformHandler, err := platformpkg.GetHandler(cfg.PlatformID)
+	platformHandler, err := platformpkg.NewHandler(cfg.Entry)
 	if err != nil {
 		return err
 	}
@@ -61,12 +61,12 @@ func (D *Handler) connectSession() error {
 		return fmt.Errorf("platform does not have an insecure TURN server")
 	}
 
-	if err := platformHandler.Authorize(cfg.CallID, common.GenerateUsername()); err != nil {
+	if err := platformHandler.Authorize(); err != nil {
 		return err
 	}
 
-	if _, ok := os.LookupEnv("QUIT_AFTER_AUTH"); ok {
-		D.log.Info("QUIT_AFTER_AUTH set, quitting...")
+	if connection.QuitAfterAuth() {
+		D.log.Info("quit_after_auth set, quitting...")
 		os.Exit(0)
 	}
 
@@ -90,16 +90,16 @@ func (D *Handler) connectSession() error {
 		return fmt.Errorf("turn info is empty")
 	}
 
-	dest, err := common.ResolveUDPAddr(cfg.Gateway)
+	dest, err := common.ResolveUDPAddr(cfg.Server.Gateway)
 	if err != nil {
 		sessionCancel()
 		_ = platformHandler.Disconnect()
-		return fmt.Errorf("invalid relay gateway %q: %w", cfg.Gateway, err)
+		return fmt.Errorf("invalid relay gateway %q: %w", cfg.Server.Gateway, err)
 	}
 
 	go directWatchPlatform(sessionCtx, events, D.log)
 
-	numPeers := cfg.Peers
+	numPeers := cfg.Entry.Peers()
 	if numPeers < 1 {
 		numPeers = 1
 	}
@@ -111,7 +111,7 @@ func (D *Handler) connectSession() error {
 	}
 
 	fullReconnect := func(reason string) {
-		connection.RunReconnectLoop(reconnectCtx, D.log, &D.reconnecting, connEvents, reason, D.connectSession)
+		connection.RunReconnectLoop(reconnectCtx, D.log, &D.reconnecting, connEvents, reason, cfg.Server.Fallback.Retries, D.connectSession)
 	}
 
 	turnServerIdx := 0
@@ -168,6 +168,6 @@ func (D *Handler) connectSession() error {
 	D.peerConn = peerConn
 	D.stateMu.Unlock()
 	success = true
-	D.log.Info("direct session started", "gateway", cfg.Gateway, "peers", numPeers)
+	D.log.Info("direct session started", "gateway", cfg.Server.Gateway, "peers", numPeers)
 	return nil
 }

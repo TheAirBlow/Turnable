@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"log/slog"
 	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/theairblow/turnable/pkg/common"
+	"github.com/theairblow/turnable/pkg/flags"
 )
 
 const (
@@ -44,6 +44,7 @@ type Handler struct {
 	profile    common.BrowserProfile // browser fingerprint to imitate
 	captchas   int                   // number of captcha challenges solved so far
 
+	section             Section             // configured vk section
 	callID              string              // call ID
 	joinURL             string              // call join link
 	username            string              // display name in the call
@@ -254,7 +255,7 @@ func (V *Handler) ensureInit() {
 			},
 		}
 
-		proxyStr := os.Getenv("VK_PROXY")
+		proxyStr := flags.String("vk.proxy")
 		if !common.IsNullOrWhiteSpace(proxyStr) {
 			proxyURL, _ := url.Parse(proxyStr)
 			transport, _ := V.httpClient.Transport.(*http.Transport)

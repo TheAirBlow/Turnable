@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -15,12 +16,20 @@ import (
 	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/engine"
+	"github.com/theairblow/turnable/pkg/flags"
 )
+
+// retriesUnset marks that -r/--retries was not passed, so the config's own fallback.retries applies
+const retriesUnset = -2
 
 // clientOptions holds CLI flags for the client subcommand
 type clientOptions struct {
 	config        string   // config URL, JSON file or file with a config URL
 	listenAddrs   []string // local listen addresses, one per route
+	server        string   // server to connect to, picked automatically when empty
+	platform      string   // platform spec (see config.ClientConfig.PlatformSpec), or "list" to print all of them
+	forcePlatform bool     // never switch away from the picked platform once its retries run out
+	retries       int      // overrides every platform's fallback.retries, retriesUnset to leave it alone
 	noInteractive bool     // disable interactive prompts
 	verbose       bool     // enable debug logging
 }
@@ -44,10 +53,23 @@ func newClientCommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringArrayVarP(&opts.listenAddrs, "listen", "l", []string{"127.0.0.1:0"}, "local listen addresses, one per route")
+	cmd.Flags().StringVarP(&opts.server, "server", "s", "", "server to connect to")
+	cmd.Flags().StringVarP(&opts.platform, "platform", "p", "", "platform(s) to connect through, comma separated and tried in that order, \"@\" for the rest by priority, or \"list\" to print every available one")
+	cmd.Flags().BoolVar(&opts.forcePlatform, "force-platform", false, "never switch to another platform once this one runs out of retries")
+	cmd.Flags().IntVarP(&opts.retries, "retries", "r", retriesUnset, "override every platform's fallback.retries (-1 retries forever)")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "V", false, "enable verbose debug logging")
 	cmd.Flags().BoolVarP(&opts.noInteractive, "no-interactive", "i", false, "disable interactive mode")
 
 	return cmd
+}
+
+// printPlatforms lists every server and platform entry a client config offers
+func printPlatforms(cfg *config.ClientConfig) {
+	fmt.Println("Available servers and platforms:")
+	for _, c := range cfg.Choices() {
+		entry := cfg.Entry(c)
+		fmt.Printf("  %s/%s (%s) priority=%d\n", c.ServerID, c.EntryID, entry.Platform, entry.Priority)
+	}
 }
 
 // readClientConfig loads config content from a URL, a JSON file or a file with a single-line URL
@@ -78,7 +100,9 @@ func clientMain(opts *clientOptions) error {
 		common.SetLogLevel(int(slog.LevelDebug))
 	}
 
-	config.Options.Interactive = !opts.noInteractive
+	if err := flags.Set("non_interactive", strconv.FormatBool(opts.noInteractive)); err != nil {
+		return err
+	}
 
 	raw, err := readClientConfig(opts.config)
 	if err != nil {
@@ -100,14 +124,33 @@ func clientMain(opts *clientOptions) error {
 		return fmt.Errorf("failed to validate connection URL: %w", err)
 	}
 
-	innerCfg := cfg.GetInner().(config.ClientConfig)
+	if opts.platform == "list" {
+		printPlatforms(cfg)
+		return nil
+	}
 
-	client := engine.NewTurnableClient(cfg)
+	var retriesOverride *int
+	if opts.retries != retriesUnset {
+		retriesOverride = &opts.retries
+	}
+
+	target, nextTarget, err := cfg.Switcher(opts.server, opts.platform, opts.forcePlatform, retriesOverride)
+	if err != nil {
+		return err
+	}
+
+	client := engine.NewSwitchingClient(target, func(exhausted *config.ClientTarget) (*config.ClientTarget, error) {
+		next, err := nextTarget(exhausted)
+		if err == nil {
+			slog.Warn("platform ran out of retries, switching", "from_server", exhausted.ServerID, "from_platform", exhausted.EntryID, "to_server", next.ServerID, "to_platform", next.EntryID)
+		}
+		return next, err
+	})
 	if err := client.Start(opts.listenAddrs); err != nil {
 		return fmt.Errorf("failed to start vpn client: %w", err)
 	}
 
-	slog.Info("turnable client started", "routes", len(innerCfg.Routes), "connection_type", innerCfg.Type, "listen", opts.listenAddrs)
+	slog.Info("turnable client started", "routes", len(target.Routes), "connection_type", target.Type, "server", target.ServerID, "platform", target.EntryID, "listen", opts.listenAddrs)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

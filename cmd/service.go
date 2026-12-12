@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
+	"github.com/theairblow/turnable/pkg/flags"
 	"github.com/theairblow/turnable/pkg/service"
 	pb "github.com/theairblow/turnable/pkg/service/proto"
 )
@@ -99,7 +100,7 @@ func serviceServerMain(opts *serviceServerOptions) error {
 		common.SetLogLevel(int(slog.LevelDebug))
 	}
 
-	config.Options.Interactive = false
+	_ = flags.Force("non_interactive", "true")
 
 	configData, err := os.ReadFile(opts.configPath)
 	if err != nil {
@@ -203,6 +204,38 @@ func parseAutostart(parts []string) (bool, error) {
 		return false, nil
 	}
 	return strconv.ParseBool(parts[5])
+}
+
+// extractOption removes a --name=value token from parts and returns its value
+func extractOption(parts []string, name string) (string, []string) {
+	prefix := "--" + name + "="
+	rest := make([]string, 0, len(parts))
+	value := ""
+	for _, p := range parts {
+		if v, ok := strings.CutPrefix(p, prefix); ok {
+			value = v
+			continue
+		}
+		rest = append(rest, p)
+	}
+
+	return value, rest
+}
+
+// extractFlag removes a bare --name token from parts and reports whether it was present
+func extractFlag(parts []string, name string) (bool, []string) {
+	token := "--" + name
+	rest := make([]string, 0, len(parts))
+	present := false
+	for _, p := range parts {
+		if p == token {
+			present = true
+			continue
+		}
+		rest = append(rest, p)
+	}
+
+	return present, rest
 }
 
 // loadConfig loads config from file if path starts with @
@@ -387,6 +420,8 @@ func serviceClientMain(opts *serviceClientOptions) error {
 		readline.PcItem("validate-server"),
 		readline.PcItem("validate-client"),
 		readline.PcItem("convert"),
+		readline.PcItem("flags"),
+		readline.PcItem("set-flag"),
 		readline.PcItem("logs",
 			readline.PcItem("true"),
 			readline.PcItem("false"),
@@ -608,8 +643,11 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				continue
 			}
 
+			var serverID string
+			serverID, parts = extractOption(parts, "server")
+
 			if len(parts) < 3 {
-				fmt.Println("usage: start-server <config_json|@file> <provider_uuid> [instance_id] [name] [autostart]")
+				fmt.Println("usage: start-server <config_json|@file> <provider_uuid> [instance_id] [name] [autostart] [--server=<id>]")
 				continue
 			}
 
@@ -634,7 +672,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				continue
 			}
 
-			id, err := c.StartServer(configStr, instanceID, name, parts[2], autostart)
+			id, err := c.StartServer(configStr, instanceID, name, parts[2], serverID, autostart)
 			if err != nil {
 				fmt.Println("Failed to start server:", err)
 				continue
@@ -649,8 +687,24 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				continue
 			}
 
+			var serverID, platformID, retriesStr string
+			serverID, parts = extractOption(parts, "server")
+			platformID, parts = extractOption(parts, "platform")
+			retriesStr, parts = extractOption(parts, "retries")
+			forcePlatform, parts := extractFlag(parts, "force-platform")
+
+			var retries *int
+			if retriesStr != "" {
+				n, err := strconv.Atoi(retriesStr)
+				if err != nil {
+					fmt.Println("Invalid --retries value:", err)
+					continue
+				}
+				retries = &n
+			}
+
 			if len(parts) < 3 {
-				fmt.Println("usage: start-client <config_json_or_url|@file> <listen_addr> [instance_id] [name] [autostart]")
+				fmt.Println("usage: start-client <config_json_or_url|@file> <listen_addr> [instance_id] [name] [autostart] [--server=<id>] [--platform=<id1,id2,@,...>] [--force-platform] [--retries=<n>]")
 				continue
 			}
 
@@ -674,7 +728,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				continue
 			}
 
-			id, err := c.StartClient(configStr, splitAddrs(parts[2]), instanceID, name, autostart)
+			id, err := c.StartClient(configStr, splitAddrs(parts[2]), instanceID, name, serverID, platformID, autostart, forcePlatform, retries)
 			if err != nil {
 				fmt.Println("Failed to start client:", err)
 				continue
@@ -832,6 +886,44 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			fmt.Println(result)
+		case "flags":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			list, err := c.ListFlags()
+			if err != nil {
+				fmt.Println("Failed to list flags:", err)
+				continue
+			}
+
+			for _, f := range list {
+				state := ""
+				if f.Locked {
+					state = " (locked)"
+				}
+				fmt.Printf("  %s=%s  [%s, default %s]%s  %s\n", f.Key, f.Value, f.Kind, f.Default, state, f.Description)
+			}
+		case "set-flag":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			if len(parts) < 3 {
+				fmt.Println("usage: set-flag <key> <value>")
+				continue
+			}
+
+			if err := c.SetFlag(parts[1], parts[2]); err != nil {
+				fmt.Println("Failed to set flag:", err)
+				continue
+			}
+
+			fmt.Println("Set flag:", parts[1])
 		case "list-providers":
 			c := getClient()
 			if c == nil {
@@ -978,7 +1070,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			if len(parts) < 4 {
-				fmt.Printf("usage: %s <provider_uuid> <route_id> <address:port> [socket] [transport] [encryption] [name]\n", parts[0])
+				fmt.Printf("usage: %s <provider_uuid> <route_id> <address:port> [socket] [transport] [name] [port_hint] [public]\n", parts[0])
 				continue
 			}
 
@@ -1038,7 +1130,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 
 			fmt.Printf("Routes in provider %s:\n", parts[1])
 			for _, route := range routes {
-				fmt.Printf("  %s: %s:%d (%s/%s)\n", route.Id, route.Address, route.Port, route.Socket, route.Transport)
+				fmt.Printf("  %s: %s (%s/%s)\n", route.Id, route.Target, route.Socket, route.Transport)
 			}
 		case "add-user", "update-user":
 			c := getClient()
@@ -1048,7 +1140,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			if len(parts) < 3 {
-				fmt.Printf("usage: %s <provider_uuid> <user_uuid> [type] [peers] [allowed_routes] [forceturn]\n", parts[0])
+				fmt.Printf("usage: %s <provider_uuid> <user_uuid> [allowed_routes] [disallowed_routes] [server.<id>.allowed=<list>] [server.<id>.disallowed=<list>]\n", parts[0])
 				continue
 			}
 
@@ -1108,7 +1200,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 
 			fmt.Printf("Users in provider %s:\n", parts[1])
 			for _, user := range users {
-				fmt.Printf("  %s (type: %s, peers: %d)\n", user.Uuid, user.Type, user.Peers)
+				fmt.Printf("  %s (routes: %s, servers: %d)\n", user.Uuid, strings.Join(user.GetRoutes().GetAllowed(), ","), len(user.Servers))
 			}
 		case "stats":
 			c := getClient()
@@ -1234,8 +1326,8 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			fmt.Println("Instance Management:")
 			fmt.Println("  list                                                       list all managed instances")
 			fmt.Println("  get <id>                                                   get full details + config for an instance")
-			fmt.Println("  start-server <config|@file> <provider_uuid> [id] [name] [autostart]    start a server instance")
-			fmt.Println("  start-client <config|@file> <listen_addr> [id] [name] [autostart]      start a client instance")
+			fmt.Println("  start-server <config|@file> <provider_uuid> [id] [name] [autostart] [--server=<id>]   start a server instance")
+			fmt.Println("  start-client <config|@file> <listen_addr> [id] [name] [autostart] [--server=<id>] [--platform=<id1,id2,@,...>] [--force-platform] [--retries=<n>]   start a client instance")
 			fmt.Println("  stop <id> [keep]                                           stop and remove an instance, keep leaves it stopped")
 			fmt.Println("  delete-instance <id>                                       stop and remove an instance with its saved state")
 			fmt.Println("  restart <id>                                               restart an instance, also revives stopped and failed ones")
@@ -1250,14 +1342,14 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			fmt.Println("  validate-provider <config|@file>              validate a provider config")
 			fmt.Println()
 			fmt.Println("Provider Routes:")
-			fmt.Println("  add-route <provider_uuid> <route_id> <address:port> [socket] [transport] [encryption] [name]")
+			fmt.Println("  add-route <provider_uuid> <route_id> <address:port> [socket] [transport] [name] [port_hint] [public]")
 			fmt.Println("  update-route <provider_uuid> <route_id> <address:port> [socket] [transport] [encryption] [name]")
 			fmt.Println("                                         add or replace a route, defaults: udp none handshake")
 			fmt.Println("  delete-route <provider_uuid> <route_id>                remove a route from a provider")
 			fmt.Println("  list-routes <provider_uuid>                            list routes in a provider")
 			fmt.Println()
 			fmt.Println("Provider Users:")
-			fmt.Println("  add-user <provider_uuid> <user_uuid> [type] [peers] [allowed_routes] [forceturn]")
+			fmt.Println("  add-user <provider_uuid> <user_uuid> [allowed_routes] [disallowed_routes] [server.<id>.allowed=<list>]...")
 			fmt.Println("  update-user <provider_uuid> <user_uuid> [type] [peers] [allowed_routes] [forceturn]")
 			fmt.Println("                                             add or replace a user, defaults: client 1, routes comma separated")
 			fmt.Println("  delete-user <provider_uuid> <user_uuid>    remove a user from a provider")
@@ -1275,6 +1367,10 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			fmt.Println("  validate-client <config|@file>   validate a client config")
 			fmt.Println("  convert <config|@file>           convert config between JSON and URL")
 			fmt.Println()
+			fmt.Println("Runtime Flags:")
+			fmt.Println("  flags                   list every runtime flag, its value, type and default")
+			fmt.Println("  set-flag <key> <value>  set a runtime flag live, fails if it is locked")
+			fmt.Println()
 			fmt.Println("Other:")
 			fmt.Println("  logs <true/false>   toggle server log forwarding")
 			fmt.Println("  help                show this help")
@@ -1291,63 +1387,85 @@ func serviceClientMain(opts *serviceClientOptions) error {
 	}
 }
 
-// parseRoute builds a route from <route_id> <address:port> [socket] [transport] [encryption] [name]
+// parseRoute builds a route from <route_id> <address:port> [socket] [transport] [name] [port_hint] [public]
 func parseRoute(args []string) (*pb.RouteInfo, error) {
-	host, portStr, err := net.SplitHostPort(args[1])
-	if err != nil {
-		return nil, fmt.Errorf("address must be <address:port>: %w", err)
-	}
-
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		return nil, fmt.Errorf("invalid port number %q", portStr)
+	if _, _, err := net.SplitHostPort(args[1]); err != nil {
+		return nil, fmt.Errorf("target must be <address:port>: %w", err)
 	}
 
 	route := &pb.RouteInfo{
-		Id:         args[0],
-		Address:    host,
-		Port:       int32(port),
-		Socket:     "udp",
-		Transport:  "none",
-		Encryption: "handshake",
-		Name:       args[0],
+		Id:        args[0],
+		Target:    args[1],
+		Socket:    "udp",
+		Transport: "none",
+		Name:      args[0],
 	}
 
-	for i, dst := range []*string{&route.Socket, &route.Transport, &route.Encryption, &route.Name} {
+	for i, dst := range []*string{&route.Socket, &route.Transport, &route.Name} {
 		if len(args) > i+2 {
 			*dst = args[i+2]
 		}
 	}
 
+	if len(args) > 5 {
+		hint, err := strconv.Atoi(args[5])
+		if err != nil {
+			return nil, fmt.Errorf("invalid port hint %q", args[5])
+		}
+		route.PortHint = int32(hint)
+	}
+
+	if len(args) > 6 {
+		public, err := strconv.ParseBool(args[6])
+		if err != nil {
+			return nil, fmt.Errorf("invalid public %q", args[6])
+		}
+		route.Public = public
+	}
+
 	return route, nil
 }
 
-// parseUser builds a user from <user_uuid> [type] [peers] [allowed_routes] [forceturn]
+// parseUser builds a user from <user_uuid> [allowed_routes] [disallowed_routes] [server.<id>.allowed|disallowed=<list>]...
 func parseUser(args []string) (*pb.UserInfo, error) {
-	user := &pb.UserInfo{Uuid: args[0], Type: "client", Peers: 1}
+	user := &pb.UserInfo{Uuid: args[0], Routes: &pb.AccessInfo{}}
 
-	if len(args) > 1 {
-		user.Type = args[1]
-	}
-
-	if len(args) > 2 {
-		peers, err := strconv.Atoi(args[2])
-		if err != nil {
-			return nil, fmt.Errorf("invalid peers %q", args[2])
+	var positional []string
+	servers := map[string]*pb.AccessInfo{}
+	for _, arg := range args[1:] {
+		key, value, ok := strings.Cut(arg, "=")
+		if !ok || !strings.HasPrefix(key, "server.") {
+			positional = append(positional, arg)
+			continue
 		}
-		user.Peers = int32(peers)
-	}
 
-	if len(args) > 3 {
-		user.AllowedRoutes = splitAddrs(args[3])
-	}
-
-	if len(args) > 4 {
-		forceTurn, err := strconv.ParseBool(args[4])
-		if err != nil {
-			return nil, fmt.Errorf("invalid forceturn %q", args[4])
+		idx := strings.LastIndex(key, ".")
+		serverID, field := strings.TrimPrefix(key[:idx], "server."), key[idx+1:]
+		access := servers[serverID]
+		if access == nil {
+			access = &pb.AccessInfo{}
+			servers[serverID] = access
 		}
-		user.Forceturn = forceTurn
+
+		switch field {
+		case "allowed":
+			access.Allowed = splitAddrs(value)
+		case "disallowed":
+			access.Disallowed = splitAddrs(value)
+		default:
+			return nil, fmt.Errorf("unknown server option %q", key)
+		}
+	}
+
+	if len(positional) > 0 {
+		user.Routes.Allowed = splitAddrs(positional[0])
+	}
+	if len(positional) > 1 {
+		user.Routes.Disallowed = splitAddrs(positional[1])
+	}
+
+	for id, access := range servers {
+		user.Servers = append(user.Servers, &pb.ServerAccessInfo{ServerId: id, Access: access})
 	}
 
 	return user, nil

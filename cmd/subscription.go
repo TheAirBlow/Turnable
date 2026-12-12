@@ -14,6 +14,7 @@ import (
 
 	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/config"
+	"github.com/theairblow/turnable/pkg/flags"
 	"github.com/theairblow/turnable/pkg/version"
 )
 
@@ -94,7 +95,7 @@ func fetchSubscription(rawURL string) (*subscription, error) {
 
 		name := ""
 		if cfg, err := config.ParseClientConfig([]byte(line)); err == nil {
-			name = cfg.GetInner().(config.ClientConfig).Name
+			name = cfg.Name
 		}
 		sub.Options = append(sub.Options, subscriptionOption{Name: name, URL: line})
 	}
@@ -223,7 +224,7 @@ func chooseSubscriptionOption(sub *subscription) (string, error) {
 
 // resolveSubscription fetches the subscription at rawURL and returns the chosen turnable:// URL
 func resolveSubscription(rawURL string) ([]byte, error) {
-	if !config.Options.Interactive {
+	if flags.Bool("non_interactive") {
 		return nil, fmt.Errorf("subscriptions require interactive mode")
 	}
 

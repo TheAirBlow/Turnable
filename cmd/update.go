@@ -45,7 +45,7 @@ func newUpdateCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVarP(&opts.force, "force", "f", false, "update even on dev builds or when already up to date")
+	cmd.Flags().BoolVar(&opts.force, "force", false, "update even on dev builds or when already up to date")
 	cmd.Flags().BoolVarP(&opts.clean, "clean", "c", false, "remove leftover update files and exit")
 
 	return cmd

@@ -19,6 +19,7 @@ import (
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/config/providers"
 	"github.com/theairblow/turnable/pkg/engine"
+	"github.com/theairblow/turnable/pkg/flags"
 	pb "github.com/theairblow/turnable/pkg/service/proto"
 )
 
@@ -137,14 +138,18 @@ func (mp *ManagedProvider) CurrentConfig() string {
 
 // persistRecord is the on-disk representation of a persisted instance
 type persistRecord struct {
-	ID           string   `json:"id"`                      // Instance ID
-	Name         string   `json:"name"`                    // Display name
-	Type         string   `json:"type"`                    // Instance type
-	Config       string   `json:"config"`                  // Instance config
-	ListenAddrs  []string `json:"listen_addrs,omitempty"`  // Listen addresses
-	Autostart    bool     `json:"autostart"`               // Start with the service
-	ProviderUUID string   `json:"provider_uuid,omitempty"` // UUID of the provider used
-	Stopped      bool     `json:"stopped,omitempty"`       // Stopped by an operator, stays stopped on boot
+	ID            string   `json:"id"`                       // Instance ID
+	Name          string   `json:"name"`                     // Display name
+	Type          string   `json:"type"`                     // Instance type
+	Config        string   `json:"config"`                   // Instance config
+	ListenAddrs   []string `json:"listen_addrs,omitempty"`   // Listen addresses
+	Autostart     bool     `json:"autostart"`                // Start with the service
+	ProviderUUID  string   `json:"provider_uuid,omitempty"`  // UUID of the provider used
+	ServerID      string   `json:"server_id,omitempty"`      // Server ID in user access rules, or server to connect to
+	PlatformID    string   `json:"platform_id,omitempty"`    // Platform entry to connect through, clients only
+	ForcePlatform bool     `json:"force_platform,omitempty"` // Never switch away from PlatformID once its retries run out, clients only
+	Retries       *int     `json:"retries,omitempty"`        // Overrides every platform's fallback.retries, clients only
+	Stopped       bool     `json:"stopped,omitempty"`        // Stopped by an operator, stays stopped on boot
 }
 
 // NewServer creates a new Server instance
@@ -417,6 +422,35 @@ func validateID(id string) error {
 	return nil
 }
 
+// resolveServerID returns the provided server ID if non-empty, otherwise "main"
+func resolveServerID(provided string) string {
+	provided = strings.TrimSpace(provided)
+	if provided != "" {
+		return provided
+	}
+	return "main"
+}
+
+// retriesPtr converts an optional protobuf int32 into the *int instanceSpec and config.ClientConfig.Switcher expect
+func retriesPtr(v *int32) *int {
+	if v == nil {
+		return nil
+	}
+
+	n := int(*v)
+	return &n
+}
+
+// retriesInt32 converts a persisted *int retries override back into the optional protobuf int32
+func retriesInt32(v *int) *int32 {
+	if v == nil {
+		return nil
+	}
+
+	n := int32(*v)
+	return &n
+}
+
 // resolveInstanceName returns the provided name if non-empty, otherwise "Unnamed"
 func resolveInstanceName(provided string) string {
 	provided = strings.TrimSpace(provided)
@@ -429,15 +463,19 @@ func resolveInstanceName(provided string) string {
 // buildInstance creates the engine of an instance without starting it
 func (s *Server) buildInstance(sp instanceSpec) (*Instance, error) {
 	inst := &Instance{
-		ID:          sp.id,
-		name:        sp.name,
-		autostart:   sp.autostart,
-		config:      sp.config,
-		listenAddrs: sp.listenAddrs,
+		ID:            sp.id,
+		name:          sp.name,
+		autostart:     sp.autostart,
+		config:        sp.config,
+		listenAddrs:   sp.listenAddrs,
+		serverID:      sp.serverID,
+		platformID:    sp.platformID,
+		forcePlatform: sp.forcePlatform,
+		retries:       sp.retries,
 	}
 
 	if !sp.server {
-		cli, err := buildClientInstance(sp.config)
+		cli, err := buildClientInstance(sp.config, sp.serverID, sp.platformID, sp.forcePlatform, sp.retries)
 		if err != nil {
 			return nil, err
 		}
@@ -454,7 +492,7 @@ func (s *Server) buildInstance(sp instanceSpec) (*Instance, error) {
 		return nil, fmt.Errorf("provider with UUID %q not found", sp.providerUUID)
 	}
 
-	srv, err := buildServerInstance(sp.config, mp.Provider)
+	srv, err := buildServerInstance(resolveServerID(sp.serverID), sp.config, mp.Provider)
 	if err != nil {
 		return nil, err
 	}
@@ -479,6 +517,7 @@ func (s *Server) startServer(req *pb.StartServerRequest, providerUUID string) (s
 		config:       req.Config,
 		autostart:    req.Autostart,
 		providerUUID: providerUUID,
+		serverID:     resolveServerID(req.ServerId),
 		server:       true,
 	})
 	if err != nil {
@@ -500,11 +539,15 @@ func (s *Server) startClient(req *pb.StartClientRequest) (string, error) {
 	}
 
 	inst, err := s.buildInstance(instanceSpec{
-		id:          id,
-		name:        resolveInstanceName(req.Name),
-		config:      req.Config,
-		autostart:   req.Autostart,
-		listenAddrs: req.ListenAddrs,
+		id:            id,
+		name:          resolveInstanceName(req.Name),
+		config:        req.Config,
+		autostart:     req.Autostart,
+		listenAddrs:   req.ListenAddrs,
+		serverID:      req.ServerId,
+		platformID:    req.PlatformId,
+		forcePlatform: req.ForcePlatform,
+		retries:       retriesPtr(req.Retries),
 	})
 	if err != nil {
 		return "", err
@@ -852,14 +895,18 @@ func (s *Server) getInstance(id string) *pb.GetInstanceResponse {
 func (s *Server) savePersisted(inst *Instance) error {
 	name, autostart := inst.meta()
 	rec := persistRecord{
-		ID:           inst.ID,
-		Name:         name,
-		Autostart:    autostart,
-		Config:       inst.config,
-		ListenAddrs:  inst.listenAddrs,
-		ProviderUUID: inst.ProviderUUID,
-		Type:         "client",
-		Stopped:      inst.GetStatus() == pb.InstanceStatus_INSTANCE_STATUS_STOPPED,
+		ID:            inst.ID,
+		Name:          name,
+		Autostart:     autostart,
+		Config:        inst.config,
+		ListenAddrs:   inst.listenAddrs,
+		ProviderUUID:  inst.ProviderUUID,
+		ServerID:      inst.serverID,
+		PlatformID:    inst.platformID,
+		ForcePlatform: inst.forcePlatform,
+		Retries:       inst.retries,
+		Type:          "client",
+		Stopped:       inst.GetStatus() == pb.InstanceStatus_INSTANCE_STATUS_STOPPED,
 	}
 	if inst.server != nil {
 		rec.Type = "server"
@@ -1070,14 +1117,19 @@ func (s *Server) loadPersistedInstances() {
 				Name:         rec.Name,
 				Autostart:    rec.Autostart,
 				ProviderUuid: rec.ProviderUUID,
+				ServerId:     rec.ServerID,
 			}, rec.ProviderUUID)
 		default:
 			_, err = s.startClient(&pb.StartClientRequest{
-				Config:      rec.Config,
-				ListenAddrs: rec.ListenAddrs,
-				InstanceId:  rec.ID,
-				Name:        rec.Name,
-				Autostart:   rec.Autostart,
+				Config:        rec.Config,
+				ListenAddrs:   rec.ListenAddrs,
+				InstanceId:    rec.ID,
+				Name:          rec.Name,
+				Autostart:     rec.Autostart,
+				ServerId:      rec.ServerID,
+				PlatformId:    rec.PlatformID,
+				ForcePlatform: rec.ForcePlatform,
+				Retries:       retriesInt32(rec.Retries),
 			})
 		}
 
@@ -1097,13 +1149,17 @@ func (s *Server) loadStopped(rec persistRecord) error {
 	}
 
 	inst, err := s.buildInstance(instanceSpec{
-		id:           id,
-		name:         resolveInstanceName(rec.Name),
-		config:       rec.Config,
-		autostart:    rec.Autostart,
-		providerUUID: rec.ProviderUUID,
-		listenAddrs:  rec.ListenAddrs,
-		server:       rec.Type == "server",
+		id:            id,
+		name:          resolveInstanceName(rec.Name),
+		config:        rec.Config,
+		autostart:     rec.Autostart,
+		providerUUID:  rec.ProviderUUID,
+		listenAddrs:   rec.ListenAddrs,
+		serverID:      rec.ServerID,
+		platformID:    rec.PlatformID,
+		forcePlatform: rec.ForcePlatform,
+		retries:       rec.Retries,
+		server:        rec.Type == "server",
 	})
 	if err != nil {
 		return err
@@ -1337,6 +1393,19 @@ func (c *clientConn) dispatch(req *pb.Request) (*pb.Response, error) {
 		}
 
 		return &pb.Response{Payload: &pb.Response_UpdateProvider{UpdateProvider: resp}}, nil
+	case *pb.Request_ListFlags:
+		c.svc.log.Debug("listed flags", "remote", c.remote)
+		return &pb.Response{Payload: &pb.Response_ListFlags{ListFlags: &pb.ListFlagsResponse{Flags: listFlagsInfo()}}}, nil
+	case *pb.Request_SetFlag:
+		resp := &pb.SetFlagResponse{}
+		if err := flags.Set(p.SetFlag.Key, p.SetFlag.Value); err != nil {
+			c.svc.log.Warn("failed to set flag", "remote", c.remote, "key", p.SetFlag.Key, "error", err)
+			resp.Error = err.Error()
+		} else {
+			c.svc.log.Info("set flag", "remote", c.remote, "key", p.SetFlag.Key, "value", p.SetFlag.Value)
+		}
+
+		return &pb.Response{Payload: &pb.Response_SetFlag{SetFlag: resp}}, nil
 	case *pb.Request_ListInstances:
 		c.svc.log.Debug("listed instances", "remote", c.remote)
 		return &pb.Response{Payload: &pb.Response_ListInstances{ListInstances: &pb.ListInstancesResponse{
@@ -1668,16 +1737,7 @@ func (s *Server) addProviderRoute(providerUUID string, route *pb.RouteInfo) erro
 		return errors.New("route is required")
 	}
 
-	r := &providers.Route{
-		ID:         route.Id,
-		Address:    route.Address,
-		Port:       int(route.Port),
-		Socket:     route.Socket,
-		Transport:  route.Transport,
-		Encryption: route.Encryption,
-		Name:       route.Name,
-	}
-
+	r := routeFromInfo(route)
 	if err := r.Validate(); err != nil {
 		return err
 	}
@@ -1717,15 +1777,7 @@ func (s *Server) listProviderRoutes(providerUUID string) *pb.ListProviderRoutesR
 	routes := mp.Provider.GetAllRoutes()
 	pbRoutes := make([]*pb.RouteInfo, 0, len(routes))
 	for _, r := range routes {
-		pbRoutes = append(pbRoutes, &pb.RouteInfo{
-			Id:         r.ID,
-			Address:    r.Address,
-			Port:       int32(r.Port),
-			Socket:     r.Socket,
-			Transport:  r.Transport,
-			Encryption: r.Encryption,
-			Name:       r.Name,
-		})
+		pbRoutes = append(pbRoutes, routeToInfo(r))
 	}
 
 	return &pb.ListProviderRoutesResponse{Routes: pbRoutes}
@@ -1743,15 +1795,7 @@ func (s *Server) addProviderUser(providerUUID string, user *pb.UserInfo) error {
 		return errors.New("user is required")
 	}
 
-	u := &providers.User{
-		UUID:          user.Uuid,
-		AllowedRoutes: user.AllowedRoutes,
-		Type:          user.Type,
-		ForceTurn:     user.Forceturn,
-		Peers:         int(user.Peers),
-	}
-
-	if err := mp.Provider.AddUser(u); err != nil {
+	if err := mp.Provider.AddUser(userFromInfo(user)); err != nil {
 		return err
 	}
 
@@ -1787,13 +1831,7 @@ func (s *Server) listProviderUsers(providerUUID string) *pb.ListProviderUsersRes
 	users := mp.Provider.GetAllUsers()
 	pbUsers := make([]*pb.UserInfo, 0, len(users))
 	for _, u := range users {
-		pbUsers = append(pbUsers, &pb.UserInfo{
-			Uuid:          u.UUID,
-			AllowedRoutes: u.AllowedRoutes,
-			Type:          u.Type,
-			Forceturn:     u.ForceTurn,
-			Peers:         int32(u.Peers),
-		})
+		pbUsers = append(pbUsers, userToInfo(u))
 	}
 
 	return &pb.ListProviderUsersResponse{Users: pbUsers}

@@ -45,11 +45,17 @@ With `mpath`, the outer DTLS/SRTP encryption is replaced by cheap masking, since
 
 Encryption modes only apply to legacy transports, `mpath` always encrypts everything.
 
-## Environment Variables
-These are debugging switches. Only whether a variable is set matters, its value is ignored, except for `VK_PROXY`.
+## Runtime Flags
+Runtime flags are strongly typed switches read by name (e.g. `vk.manual_captcha`), independent of the JSON config. They can come from three places, lowest priority first:
+- the flag's own default;
+- its environment variable, the key uppercased with every `.` turned into `_` (so `vk.manual_captcha` reads `VK_MANUAL_CAPTCHA`);
+- `-f`/`--flag` on any `turnable` command, as `key=value`, comma-separated for several: `./turnable client -f vk.manual_captcha=0,vk.quit_after_auth=1,non_interactive`. A key with no `=` is treated as `=1` (true). `1` and `true` (also `0` and `false`) are interchangeable for bool flags.
 
-| Variable          | Description                                                       |
-|-------------------|-------------------------------------------------------------------|
-| `QUIT_AFTER_AUTH` | Exits with code 0 as soon as platform authorization succeeds.     |
+`-f list` prints every flag with its type, current value, default and description instead of running the command. In service mode, flags can also be read and changed live through the `flags` and `set-flag` commands (see [service setup](service/SETUP.md)); the service forces `non_interactive` to `true` and locks it, so it cannot be set back from either side.
 
-Platform-specific variables are listed in the [platform guides](platforms/VK.md#environment-variables).
+| Flag              | Type | Description                                                                 |
+|-------------------|------|------------------------------------------------------------------------------|
+| `non_interactive` | bool | Disable interactive prompts (always `true` and locked in service mode).    |
+| `quit_after_auth` | bool | Exit with code 0 as soon as platform authorization succeeds.                |
+
+Platform-specific flags are listed in the [platform guides](platforms/VK.md#runtime-flags).

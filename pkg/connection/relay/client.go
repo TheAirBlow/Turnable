@@ -2,8 +2,10 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/theairblow/turnable/pkg/config"
 	"net"
 	"os"
 	"sync"
@@ -61,7 +63,7 @@ func (D *Handler) connectClientSession() error {
 		return errors.New("relay reconnect context is not available")
 	}
 
-	platformHandler, err := platform.GetHandler(cfg.PlatformID)
+	platformHandler, err := platform.NewHandler(cfg.Entry)
 	if err != nil {
 		return err
 	}
@@ -79,12 +81,12 @@ func (D *Handler) connectClientSession() error {
 		return fmt.Errorf("platform does not have an insecure TURN server")
 	}
 
-	if err := platformHandler.Authorize(cfg.CallID, common.GenerateUsername()); err != nil {
+	if err := platformHandler.Authorize(); err != nil {
 		return err
 	}
 
-	if _, ok := os.LookupEnv("QUIT_AFTER_AUTH"); ok {
-		D.log.Info("QUIT_AFTER_AUTH set, quitting...")
+	if connection.QuitAfterAuth() {
+		D.log.Info("quit_after_auth set, quitting...")
 		os.Exit(0)
 	}
 
@@ -103,9 +105,9 @@ func (D *Handler) connectClientSession() error {
 		return err
 	}*/
 
-	if !protocol.HandlerExists(cfg.Proto) {
+	if !protocol.HandlerExists(cfg.Server.Proto) {
 		_ = platformHandler.Disconnect()
-		return fmt.Errorf("protocol handler %s not found", cfg.Proto)
+		return fmt.Errorf("protocol handler %s not found", cfg.Server.Proto)
 	}
 
 	turnInfo := platformHandler.GetTURNInfo()
@@ -113,15 +115,15 @@ func (D *Handler) connectClientSession() error {
 		return fmt.Errorf("turn info is empty")
 	}
 
-	dest, err := common.ResolveUDPAddr(cfg.Gateway)
+	dest, err := common.ResolveUDPAddr(cfg.Server.Gateway)
 	if err != nil {
 		_ = platformHandler.Disconnect()
-		return fmt.Errorf("invalid relay gateway %q: %w", cfg.Gateway, err)
+		return fmt.Errorf("invalid relay gateway %q: %w", cfg.Server.Gateway, err)
 	}
 
 	go relayWatchPlatform(sessionCtx, events, D.log)
 
-	numPeers := cfg.Peers
+	numPeers := cfg.Entry.Peers()
 	if numPeers < 1 {
 		numPeers = 1
 	}
@@ -133,7 +135,7 @@ func (D *Handler) connectClientSession() error {
 	}
 
 	fullReconnect := func(reason string) {
-		connection.RunReconnectLoop(reconnectCtx, D.log, &D.reconnecting, connEvents, reason, D.connectClientSession)
+		connection.RunReconnectLoop(reconnectCtx, D.log, &D.reconnecting, connEvents, reason, cfg.Server.Fallback.Retries, D.connectClientSession)
 	}
 
 	turnServerIdx := 0
@@ -161,7 +163,7 @@ func (D *Handler) connectClientSession() error {
 	}
 
 	connectAndEncrypt := func(ctx context.Context, idx int) (raw, enc net.Conn, err error) {
-		h, _ := protocol.GetHandler(cfg.Proto)
+		h, _ := protocol.GetHandler(cfg.Server.Proto)
 		h.SetLogger(D.log.With("peer_idx", idx))
 
 		connCtx, connCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -175,7 +177,7 @@ func (D *Handler) connectClientSession() error {
 
 		_ = raw.SetDeadline(time.Now().Add(relayHandshakeTimeout))
 
-		enc, err = connection.WrapClientEncryptedConn(raw, cfg.PubKey)
+		enc, err = connection.WrapClientEncryptedConn(raw, cfg.Server.PubKey)
 		if err != nil {
 			_ = raw.Close()
 			raw = nil
@@ -187,9 +189,9 @@ func (D *Handler) connectClientSession() error {
 		return
 	}
 
-	if cfg.Routes[0].Transport == "mpath" {
+	if cfg.MpathRoutes() {
 		dialRaw := func(ctx context.Context, idx int) (net.Conn, error) {
-			h, _ := protocol.GetHandler(cfg.Proto)
+			h, _ := protocol.GetHandler(cfg.Server.Proto)
 			h.SetLogger(D.log.With("peer_idx", idx))
 			connCtx, connCancel := context.WithTimeout(ctx, 5*time.Second)
 			defer connCancel()
@@ -210,7 +212,7 @@ func (D *Handler) connectClientSession() error {
 	}
 
 	pickConn := func(p connPair) net.Conn {
-		if cfg.Encryption == "full" {
+		if cfg.Entry.Encryption == config.EncryptionFull {
 			return p.enc
 		}
 		return p.raw
@@ -260,7 +262,7 @@ func (D *Handler) connectClientSession() error {
 
 			if isPrimary {
 				_ = raw.SetDeadline(time.Now().Add(relayHandshakeTimeout))
-				cfgJson, err := cfg.ToJSON(false, true)
+				cfgJson, err := json.Marshal(newAuthRequest(cfg))
 				if err != nil {
 					_ = raw.Close()
 					primaryMu.Lock()

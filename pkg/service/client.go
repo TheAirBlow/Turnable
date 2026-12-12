@@ -236,7 +236,7 @@ func (c *Client) sendRequest(req *pb.Request) (*pb.Response, error) {
 }
 
 // StartServer requests a new server instance with a provider UUID
-func (c *Client) StartServer(config, instanceID, name, providerUUID string, autostart bool) (string, error) {
+func (c *Client) StartServer(config, instanceID, name, providerUUID, serverID string, autostart bool) (string, error) {
 	req := &pb.Request{
 		Payload: &pb.Request_StartServer{
 			StartServer: &pb.StartServerRequest{
@@ -245,6 +245,7 @@ func (c *Client) StartServer(config, instanceID, name, providerUUID string, auto
 				Name:         name,
 				Autostart:    autostart,
 				ProviderUuid: providerUUID,
+				ServerId:     serverID,
 			},
 		},
 	}
@@ -265,15 +266,25 @@ func (c *Client) StartServer(config, instanceID, name, providerUUID string, auto
 }
 
 // StartClient requests a new client instance
-func (c *Client) StartClient(config string, listenAddrs []string, instanceID, name string, autostart bool) (string, error) {
+func (c *Client) StartClient(config string, listenAddrs []string, instanceID, name, serverID, platformID string, autostart, forcePlatform bool, retries *int) (string, error) {
+	var retriesPB *int32
+	if retries != nil {
+		n := int32(*retries)
+		retriesPB = &n
+	}
+
 	req := &pb.Request{
 		Payload: &pb.Request_StartClient{
 			StartClient: &pb.StartClientRequest{
-				Config:      config,
-				ListenAddrs: listenAddrs,
-				InstanceId:  instanceID,
-				Name:        name,
-				Autostart:   autostart,
+				Config:        config,
+				ListenAddrs:   listenAddrs,
+				InstanceId:    instanceID,
+				Name:          name,
+				Autostart:     autostart,
+				ServerId:      serverID,
+				PlatformId:    platformID,
+				ForcePlatform: forcePlatform,
+				Retries:       retriesPB,
 			},
 		},
 	}
@@ -856,4 +867,36 @@ func (c *Client) kick(kr *pb.KickRequest) (int, error) {
 	}
 
 	return 0, fmt.Errorf("unexpected response type")
+}
+
+// ListFlags returns every runtime flag the service knows about
+func (c *Client) ListFlags() ([]*pb.FlagInfo, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_ListFlags{ListFlags: &pb.ListFlagsRequest{}}})
+	if err != nil {
+		return nil, err
+	}
+
+	if lf := resp.GetListFlags(); lf != nil {
+		return lf.Flags, nil
+	}
+
+	return nil, fmt.Errorf("unexpected response type")
+}
+
+// SetFlag sets a runtime flag's value live; it fails if the flag is locked or unknown
+func (c *Client) SetFlag(key, value string) error {
+	req := &pb.Request{Payload: &pb.Request_SetFlag{SetFlag: &pb.SetFlagRequest{Key: key, Value: value}}}
+	resp, err := c.sendRequest(req)
+	if err != nil {
+		return err
+	}
+
+	if sf := resp.GetSetFlag(); sf != nil {
+		if sf.Error != "" {
+			return fmt.Errorf("set flag: %s", sf.Error)
+		}
+		return nil
+	}
+
+	return fmt.Errorf("unexpected response type")
 }

@@ -182,7 +182,7 @@ func isReadOnlyRequest(req *pb.Request) bool {
 	case *pb.Request_ListInstances, *pb.Request_GetInstance, *pb.Request_ValidateServerConfig,
 		*pb.Request_ValidateClientConfig, *pb.Request_ConvertClientConfig, *pb.Request_GetProvider,
 		*pb.Request_ListProviders, *pb.Request_ValidateProviderConfig, *pb.Request_ListProviderRoutes,
-		*pb.Request_ListProviderUsers, *pb.Request_ListSessions:
+		*pb.Request_ListProviderUsers, *pb.Request_ListSessions, *pb.Request_ListFlags:
 		return true
 	case *pb.Request_GetStats:
 		return !p.GetStats.Collect

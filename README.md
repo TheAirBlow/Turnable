@@ -1,6 +1,9 @@
 # Turnable &nbsp;·&nbsp; [🇷🇺 RU](README_RU.md)
 Turnable is a VPN core that tunnels TCP/UDP traffic through [TURN](https://en.wikipedia.org/wiki/Traversal_Using_Relays_around_NAT) relay servers or via [SFU](https://bloggeek.me/webrtcglossary/sfu/) provided by platforms like VKontakte. Traffic mimics legitimate WebRTC media and is encrypted, multiplexed, and spread across multiple peer connections. The entire codebase is modular and can be freely extended to add new features or support more platforms.
 
+> [!CAUTION]
+> This project is currently in a broken state due to VK's changes. I am working on completely redoing the architecture to better fit the current realities and allow for fallback options.
+
 > [!NOTE]
 > We recommend using [Frostbite](https://github.com/TheAirBlow/Frostbite) for managing the server.
 

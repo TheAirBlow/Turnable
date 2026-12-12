@@ -1,0 +1,240 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+
+	"github.com/theairblow/turnable/pkg/config/providers"
+)
+
+// AccessibleEntries returns the IDs of the platform entries of a server the user may use, in declaration order
+func (s ServerConfig) AccessibleEntries(serverID string, user *providers.User) []string {
+	access, listed := user.Servers[serverID]
+	if !s.Public && !listed {
+		return nil
+	}
+
+	var out []string
+	for _, id := range s.Platforms.IDs() {
+		entry, _ := s.Platforms.Get(id)
+		if access.Allows(id, entry.Public) {
+			out = append(out, id)
+		}
+	}
+
+	return out
+}
+
+// AccessibleRoutes returns the provider's routes the user may use, ordered by ID
+func AccessibleRoutes(provider providers.Provider, user *providers.User) []providers.Route {
+	var out []providers.Route
+	for _, route := range provider.GetAllRoutes() {
+		if user.Routes.Allows(route.ID, route.Public) {
+			out = append(out, route)
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// GenerateClientConfig builds the client config of a user over every server they may use
+func (s *ServersConfig) GenerateClientConfig(provs map[string]providers.Provider, userUUID string, routeIDs []string) (*ClientConfig, error) {
+	cfg := &ClientConfig{
+		Type:    TypeRelay,
+		Servers: map[string]ClientServer{},
+		UUID:    userUUID,
+		Routes:  map[string]ClientRoute{},
+	}
+
+	routes := map[string]providers.Route{}
+
+	for _, serverID := range sortedKeys(s.Servers) {
+		srv := s.Servers[serverID]
+		provider, ok := provs[srv.Provider]
+		if !ok {
+			return nil, fmt.Errorf("server %s: provider '%s' is not loaded", serverID, srv.Provider)
+		}
+
+		user, err := provider.GetUser(userUUID)
+		if err != nil {
+			continue
+		}
+
+		entries := srv.AccessibleEntries(serverID, user)
+		if len(entries) == 0 {
+			continue
+		}
+
+		accessible := AccessibleRoutes(provider, user)
+		wanted, err := selectRoutes(accessible, routeIDs)
+		if err != nil {
+			return nil, fmt.Errorf("server %s: %w", serverID, err)
+		}
+		if len(wanted) == 0 {
+			continue
+		}
+
+		clientServer := ClientServer{
+			Platforms: NewPlatformMap(),
+			PubKey:    srv.PubKey,
+			Gateway:   srv.GatewayAddr(),
+			Proto:     srv.ProtoID(),
+			Cloak:     srv.Cloak,
+			Fallback:  srv.Fallback,
+		}
+
+		for _, entryID := range entries {
+			base, _ := srv.Platforms.Get(entryID)
+			entry, err := base.WithOverride(user.Servers[serverID].Overrides[entryID])
+			if err != nil {
+				return nil, fmt.Errorf("server %s: platform %s: %w", serverID, entryID, err)
+			}
+
+			entry.Public = false
+			clientServer.Platforms.Set(entryID, entry)
+		}
+
+		for _, route := range wanted {
+			patched, err := route.WithOverride(user.Routes.Overrides[route.ID])
+			if err != nil {
+				return nil, fmt.Errorf("route %s: %w", route.ID, err)
+			}
+
+			if prev, seen := routes[route.ID]; seen && !reflect.DeepEqual(prev, patched) {
+				return nil, fmt.Errorf("route %s differs between providers", route.ID)
+			}
+			routes[route.ID] = patched
+		}
+
+		cfg.Servers[serverID] = clientServer
+	}
+
+	if len(cfg.Servers) == 0 {
+		return nil, errors.New("user has no accessible server with the requested routes")
+	}
+
+	ordered := make([]providers.Route, 0, len(routes))
+	for _, id := range sortedKeys(routes) {
+		route := routes[id]
+		transport := route.Transport
+		if transport == "mpath" {
+			transport = ""
+		}
+
+		cfg.Routes[id] = ClientRoute{Socket: route.Socket, Transport: transport, PortHint: route.PortHint, Name: route.Name.Singular}
+		ordered = append(ordered, route)
+	}
+
+	cfg.Name = ResolveName(ordered)
+	if err := fillEncryption(cfg); err != nil {
+		return nil, err
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("failed to validate generated client config: %w", err)
+	}
+
+	return cfg, nil
+}
+
+// selectRoutes picks the requested routes out of the accessible ones, or all of them when none are requested
+func selectRoutes(accessible []providers.Route, ids []string) ([]providers.Route, error) {
+	if len(ids) == 0 {
+		return accessible, nil
+	}
+
+	byID := make(map[string]providers.Route, len(accessible))
+	for _, r := range accessible {
+		byID[r.ID] = r
+	}
+
+	out := make([]providers.Route, 0, len(ids))
+	for _, id := range ids {
+		route, ok := byID[id]
+		if !ok {
+			return nil, fmt.Errorf("route %s is not available to the user", id)
+		}
+		out = append(out, route)
+	}
+
+	return out, nil
+}
+
+// fillEncryption sets the encryption mode on entries when legacy transports need one
+func fillEncryption(cfg *ClientConfig) error {
+	if len(cfg.Routes) == 0 {
+		return errors.New("at least one route is required")
+	}
+
+	if cfg.Routes[cfg.RouteIDs()[0]].TransportID() == "mpath" {
+		return nil
+	}
+
+	for id, server := range cfg.Servers {
+		for _, entryID := range server.Platforms.IDs() {
+			entry, _ := server.Platforms.Get(entryID)
+			entry.Encryption = entry.EncryptionMode()
+			server.Platforms.Set(entryID, entry)
+		}
+		cfg.Servers[id] = server
+	}
+
+	return nil
+}
+
+// ResolveName builds the display name of a config holding the given routes
+func ResolveName(routes []providers.Route) string {
+	switch len(routes) {
+	case 0:
+		return ""
+	case 1:
+		return routes[0].Name.Singular
+	}
+
+	sorted := append([]providers.Route{}, routes...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return priority(sorted[i]) > priority(sorted[j])
+	})
+
+	lead := providers.NameMultiple{Strategy: providers.StrategyConcat, Delimiter: ", "}
+	for _, r := range sorted {
+		if r.Name.Multiple != nil {
+			lead = *r.Name.Multiple
+			break
+		}
+	}
+
+	switch lead.Strategy {
+	case providers.StrategyForce:
+		return lead.Override
+	case providers.StrategyFirst:
+		return sorted[0].Name.Singular
+	}
+
+	delimiter := lead.Delimiter
+	if delimiter == "" {
+		delimiter = ", "
+	}
+
+	names := make([]string, 0, len(sorted))
+	for _, r := range sorted {
+		if r.Name.Singular != "" {
+			names = append(names, r.Name.Singular)
+		}
+	}
+
+	return strings.Join(names, delimiter)
+}
+
+// priority returns a route's name priority, routes without multi-route naming rank last
+func priority(r providers.Route) int {
+	if r.Name.Multiple == nil {
+		return -1 << 31
+	}
+
+	return r.Name.Multiple.Priority
+}

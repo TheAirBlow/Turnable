@@ -44,10 +44,11 @@ type Handler struct {
 	running atomic.Bool // the handler is started or connected
 
 	// server-side
-	serverConfig *ServerConfig
-	provider     providers.Provider // user and route source
-	proto        protocol.Handler   // protocol listener
-	sessions     sync.Map           // legacy sessions by UUID
+	serverID     string               // ID of the server being run
+	serverConfig *config.ServerConfig // config of the server being run
+	provider     providers.Provider   // user and route source
+	proto        protocol.Handler     // protocol listener
+	sessions     sync.Map             // legacy sessions by UUID
 
 	mpathServer   *mpath.Server // accepts mpath sessions
 	mpathSessions sync.Map      // live mpath session muxes
@@ -59,7 +60,7 @@ type Handler struct {
 	mpath     *mpathClientState         // live mpath session
 	cancel    context.CancelFunc        // cancels the current session
 
-	clientConfig    *ClientConfig           // config being connected with
+	clientConfig    *config.ClientTarget    // config being connected with
 	sessionUUID     string                  // current session UUID
 	reconnecting    atomic.Bool             // a full reconnect is running
 	reconnectMu     sync.Mutex              // serializes session setup
@@ -94,7 +95,7 @@ func (D *Handler) ID() string {
 }
 
 // Start starts the server listener
-func (D *Handler) Start(rawConfig config.Config, provider providers.Provider) error {
+func (D *Handler) Start(serverID string, cfg *config.ServerConfig, provider providers.Provider) error {
 	if !D.running.CompareAndSwap(false, true) {
 		return errors.New("already running")
 	}
@@ -109,12 +110,7 @@ func (D *Handler) Start(rawConfig config.Config, provider providers.Provider) er
 		}
 	}()
 
-	cfg, ok := rawConfig.(*ServerConfig)
-	if !ok {
-		return errors.New("invalid config instance")
-	}
-
-	handler, err := protocol.GetHandler(cfg.Proto)
+	handler, err := protocol.GetHandler(cfg.ProtoID())
 	if err != nil {
 		return err
 	}
@@ -130,6 +126,7 @@ func (D *Handler) Start(rawConfig config.Config, provider providers.Provider) er
 
 	D.mpathServer = mpath.NewServer(key, mpathConfig(D.log))
 
+	D.serverID = serverID
 	D.serverConfig = cfg
 	D.provider = provider
 	D.proto = handler
@@ -169,7 +166,7 @@ func (D *Handler) Stop() error {
 }
 
 // Connect connects to a remote server, returning a channel of connectivity transitions
-func (D *Handler) Connect(rawConfig config.Config) (<-chan connection.ConnectEvent, error) {
+func (D *Handler) Connect(cfg *config.ClientTarget) (<-chan connection.ConnectEvent, error) {
 	if !D.running.CompareAndSwap(false, true) {
 		return nil, errors.New("already running")
 	}
@@ -184,16 +181,11 @@ func (D *Handler) Connect(rawConfig config.Config) (<-chan connection.ConnectEve
 		}
 	}()
 
-	cfg, ok := rawConfig.(*ClientConfig)
-	if !ok {
-		return nil, errors.New("invalid config instance")
-	}
-
-	if cfg.Proto == "none" {
+	if cfg.Server.Proto == "none" {
 		D.log.Warn("using no protocol is dangerous, please reconsider!")
 	}
 
-	if cfg.Routes[0].Transport != "mpath" {
+	if !cfg.MpathRoutes() {
 		D.log.Warn("routes use legacy transports, which are slower and less reliable. leave transport empty to use mpath or specify it explicitly.")
 	}
 
@@ -206,7 +198,7 @@ func (D *Handler) Connect(rawConfig config.Config) (<-chan connection.ConnectEve
 	D.events = events
 	D.stateMu.Unlock()
 
-	connection.RunReconnectLoop(reconnectCtx, D.log, &D.reconnecting, events, "initial connect", D.connectClientSession)
+	connection.RunReconnectLoop(reconnectCtx, D.log, &D.reconnecting, events, "initial connect", cfg.Server.Fallback.Retries, D.connectClientSession)
 
 	success = true
 	return events.Chan(), nil
@@ -254,9 +246,7 @@ func (D *Handler) OpenChannel(routeIdx byte) (net.Conn, error) {
 
 	transportID := "none"
 	if int(routeIdx) < len(cfg.Routes) {
-		if t := cfg.Routes[routeIdx].Transport; t != "" {
-			transportID = t
-		}
+		transportID = cfg.Routes[routeIdx].TransportID()
 	}
 
 	handler, err := transport.GetHandler(transportID)

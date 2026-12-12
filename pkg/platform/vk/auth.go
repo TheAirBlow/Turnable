@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/theairblow/turnable/pkg/common"
+	"github.com/theairblow/turnable/pkg/flags"
 	"github.com/theairblow/turnable/pkg/protocol"
 )
 
@@ -69,8 +69,8 @@ type vkStartedConversationInfo struct {
 	} `json:"turnServer"`
 }
 
-// Authorize authorizes with VK
-func (V *Handler) Authorize(callID string, username string) error {
+// authorizeCall authorizes with VK and joins the call
+func (V *Handler) authorizeCall(callID string, username string) error {
 	if strings.TrimSpace(callID) == "" {
 		return errors.New("call ID is required")
 	}
@@ -150,7 +150,7 @@ func (V *Handler) authorize() error {
 
 // authorizeAnonymous performs the full VK anonymous auth flow, returning the messages token and call token
 func (V *Handler) authorizeAnonymous(ctx context.Context, joinURL, username string) (string, string, error) {
-	if _, ok := os.LookupEnv("VK_FORCE_MANUAL"); ok {
+	if flags.Bool("vk.manual_captcha") {
 		V.logger().Info("vk captcha manual solve forced")
 		return V.solveManualCaptcha(ctx, joinURL)
 	}

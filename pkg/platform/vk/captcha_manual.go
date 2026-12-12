@@ -6,14 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"sync/atomic"
 	"time"
 
-	"github.com/theairblow/turnable/pkg/config"
+	"github.com/theairblow/turnable/pkg/flags"
 	http "github.com/useflyent/fhttp"
 )
 
@@ -84,7 +83,7 @@ func (V *Handler) solveManualCaptcha(ctx context.Context, joinURL string) (strin
 			`</div></body></html>`)
 	})
 
-	_, managed := os.LookupEnv("VK_MANUAL_MANAGED")
+	managed := flags.Bool("vk.manual_managed")
 	port := manualCaptchaPort
 	if managed {
 		port = "0"
@@ -124,7 +123,7 @@ func (V *Handler) solveManualCaptcha(ctx context.Context, joinURL string) (strin
 		"url", callURL,
 		"timeout", manualCaptchaTimeout)
 
-	if config.Options.Interactive {
+	if !flags.Bool("non_interactive") {
 		manualCaptchaOpenBrowser(callURL)
 	}
 

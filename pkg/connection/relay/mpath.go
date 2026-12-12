@@ -3,8 +3,10 @@ package relay
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/theairblow/turnable/pkg/config"
 	"io"
 	"log/slog"
 	"net"
@@ -24,8 +26,8 @@ const mpathAuthRoute byte = 0xFF
 
 // mpathClientState is the live client-side multipath session
 type mpathClientState struct {
-	mux *mpath.Mux    // stream and datagram mux over the session
-	cfg *ClientConfig // config the session was opened with
+	mux *mpath.Mux           // stream and datagram mux over the session
+	cfg *config.ClientTarget // config the session was opened with
 }
 
 // mpathConfig builds the transport config shared by client and server
@@ -61,14 +63,14 @@ func (c *notifyConn) Close() error {
 
 // startMpathClient runs the peer slots, authenticates on the first stream and publishes the session
 func (D *Handler) startMpathClient(sessionCtx context.Context,
-	cfg *ClientConfig,
+	cfg *config.ClientTarget,
 	numPeers int,
 	dialRaw func(ctx context.Context, idx int) (net.Conn, error),
 	fullReconnect func(string),
 ) error {
 	mcfg := mpathConfig(D.log)
 	mcfg.PathExpiry = mpathClientPathExpiry
-	cli, err := mpath.NewClient(cfg.PubKey, mcfg)
+	cli, err := mpath.NewClient(cfg.Server.PubKey, mcfg)
 	if err != nil {
 		return fmt.Errorf("%w: %w", connection.ErrFatal, err)
 	}
@@ -228,7 +230,7 @@ func nextPeerDelay(d time.Duration) time.Duration {
 }
 
 // mpathClientAuth sends the client config on the auth stream and returns the session UUID
-func mpathClientAuth(ctx context.Context, mux *mpath.Mux, cfg *ClientConfig) (string, error) {
+func mpathClientAuth(ctx context.Context, mux *mpath.Mux, cfg *config.ClientTarget) (string, error) {
 	st, err := mux.OpenStream(mpathAuthRoute)
 	if err != nil {
 		return "", err
@@ -237,7 +239,7 @@ func mpathClientAuth(ctx context.Context, mux *mpath.Mux, cfg *ClientConfig) (st
 	if dl, ok := ctx.Deadline(); ok {
 		_ = st.SetDeadline(dl)
 	}
-	cfgJSON, err := cfg.ToJSON(false, true)
+	cfgJSON, err := json.Marshal(newAuthRequest(cfg))
 	if err != nil {
 		return "", err
 	}
@@ -333,7 +335,7 @@ func (c *peekedConn) Read(b []byte) (int, error) {
 }
 
 // dispatchPeer reads the first packet of a new peer conn and routes it to mpath or the legacy handshake
-func (D *Handler) dispatchPeer(ctx context.Context, client protocol.ServerClient, serverCfg *ServerConfig, out chan<- connection.ServerClient) error {
+func (D *Handler) dispatchPeer(ctx context.Context, client protocol.ServerClient, serverCfg *config.ServerConfig, out chan<- connection.ServerClient) error {
 	_ = client.Conn.SetReadDeadline(time.Now().Add(relayHandshakeTimeout))
 	buf := make([]byte, 65536)
 	n, err := client.Conn.Read(buf)
