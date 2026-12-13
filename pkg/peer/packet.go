@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -63,10 +64,11 @@ const hubIdleTimeout = 2 * time.Minute
 
 // UDPHub is the server's single packet endpoint, splitting one socket into a peer per remote address
 type UDPHub struct {
-	conn  net.PacketConn // nil when the hub only carries injected peers
-	mtu   int
-	peers map[string]*hubPeer
-	mu    sync.Mutex
+	conn    net.PacketConn // nil when the hub only carries injected peers
+	udpConn *net.UDPConn   // non-nil when conn provides per-packet local address info
+	mtu     int
+	peers   map[string]*hubPeer
+	mu      sync.Mutex
 
 	accept chan Peer
 	done   chan struct{}
@@ -81,6 +83,9 @@ func NewUDPHub(conn net.PacketConn, mtu int) *UDPHub {
 		peers:  map[string]*hubPeer{},
 		accept: make(chan Peer, 64),
 		done:   make(chan struct{}),
+	}
+	if udpConn, ok := conn.(*net.UDPConn); ok && enablePktInfo(udpConn) {
+		h.udpConn = udpConn
 	}
 	if conn != nil {
 		go h.readLoop()
@@ -120,8 +125,27 @@ func (h *UDPHub) Close() error {
 // readLoop routes packets from the shared socket to the peer of their source address
 func (h *UDPHub) readLoop() {
 	buf := make([]byte, 65536)
+	var oobBuf []byte
+	if h.udpConn != nil {
+		oobBuf = make([]byte, 128)
+	}
 	for {
-		n, from, err := h.conn.ReadFrom(buf)
+		var (
+			n       int
+			from    net.Addr
+			err     error
+			info    pktInfo
+			hasInfo bool
+		)
+		if h.udpConn != nil {
+			var oobn int
+			n, oobn, _, from, err = h.udpConn.ReadMsgUDP(buf, oobBuf)
+			if err == nil && oobn > 0 {
+				info, hasInfo = parsePktInfo(oobBuf[:oobn])
+			}
+		} else {
+			n, from, err = h.conn.ReadFrom(buf)
+		}
 		if err != nil {
 			select {
 			case <-h.done:
@@ -145,6 +169,13 @@ func (h *UDPHub) readLoop() {
 		}
 		h.mu.Unlock()
 
+		if hasInfo && (fresh || info != p.lastInfo) {
+			p.lastInfo = info
+			if oob := buildPktInfoOOB(info); len(oob) > 0 {
+				p.oob.Store(&oob)
+			}
+		}
+
 		p.idle.Reset(hubIdleTimeout)
 		select {
 		case p.inbox <- append([]byte(nil), buf[:n]...):
@@ -162,13 +193,15 @@ func (h *UDPHub) readLoop() {
 
 // hubPeer is the peer of one remote address on a hub's socket
 type hubPeer struct {
-	hub    *UDPHub
-	key    string
-	remote net.Addr
-	inbox  chan []byte
-	idle   *time.Timer
-	closed chan struct{}
-	once   sync.Once
+	hub      *UDPHub
+	key      string
+	remote   net.Addr
+	lastInfo pktInfo
+	oob      atomic.Pointer[[]byte]
+	inbox    chan []byte
+	idle     *time.Timer
+	closed   chan struct{}
+	once     sync.Once
 }
 
 // ReadPacket reads the next packet from the remote address
@@ -187,6 +220,14 @@ func (p *hubPeer) WritePacket(b []byte) (int, error) {
 	case <-p.closed:
 		return 0, ErrClosed
 	default:
+	}
+	if p.hub.udpConn != nil {
+		if oob := p.oob.Load(); oob != nil {
+			if udpAddr, ok := p.remote.(*net.UDPAddr); ok {
+				n, _, err := p.hub.udpConn.WriteMsgUDP(b, *oob, udpAddr)
+				return n, err
+			}
+		}
 	}
 	return p.hub.conn.WriteTo(b, p.remote)
 }
