@@ -39,6 +39,7 @@ type TurnableClient struct {
 	socketMu     sync.Mutex         // guards the local listeners below
 	socket       SocketHandler      // local listeners
 	opened       []TargetSocket     // routes the listeners were opened for
+	listenAddrs  []string           // addresses the callers asked the routes to listen on, sockets reopen on these
 	socketCancel context.CancelFunc // closes the listeners
 	socketWG     sync.WaitGroup     // accept loops of the listeners
 
@@ -170,26 +171,29 @@ func (c *TurnableClient) Start(listenAddrs []string) error {
 
 	c.out = connection.NewEventStream()
 
-	if err := c.connectBackend(target); err != nil {
-		c.out.Close()
-		return fmt.Errorf("connect: %w", err)
-	}
-
+	// The listeners open before the backend so a config update arriving with the first
+	// session can already move them, instead of racing it
 	routes := make([]TargetSocket, len(target.Routes))
 	for i, r := range target.Routes {
 		routes[i] = TargetSocket{RouteID: r.ID, Socket: r.Socket, Addr: addrs[i]}
 	}
 
 	c.socketMu.Lock()
+	c.listenAddrs = listenAddrs
 	err = c.openSockets(routes)
 	c.socketMu.Unlock()
 	if err != nil {
 		c.cancel()
-		if h := c.activeHandler(); h != nil {
-			_ = h.Disconnect()
-			_ = h.Close()
-		}
+		c.out.Close()
 		return err
+	}
+
+	if err := c.connectBackend(target); err != nil {
+		c.socketMu.Lock()
+		c.closeSockets()
+		c.socketMu.Unlock()
+		c.out.Close()
+		return fmt.Errorf("connect: %w", err)
 	}
 
 	c.started.Store(time.Now().UnixNano())
@@ -255,6 +259,7 @@ func (c *TurnableClient) Rebind(listenAddrs []string) error {
 
 	c.socketMu.Lock()
 	defer c.socketMu.Unlock()
+	c.listenAddrs = listenAddrs
 
 	old := c.opened
 	routes := slices.Clone(old)
@@ -267,6 +272,51 @@ func (c *TurnableClient) Rebind(listenAddrs []string) error {
 		return errors.Join(err, c.openSockets(old))
 	}
 	return nil
+}
+
+// liveTarget adopts a target the server updated live, reopening the route listeners that changed.
+// The route set is fixed by the session, an update with another one is left to a full restart.
+func (c *TurnableClient) liveTarget(target *config.ClientTarget) {
+	c.socketMu.Lock()
+	defer c.socketMu.Unlock()
+
+	if c.ctx.Err() != nil || c.opened == nil {
+		return
+	}
+	if len(target.Routes) != len(c.opened) {
+		c.log.Warn("ignoring a live config update with a different route set")
+		return
+	}
+
+	next := make([]TargetSocket, len(target.Routes))
+	for i, r := range target.Routes {
+		if r.ID != c.opened[i].RouteID {
+			c.log.Warn("ignoring a live config update with a different route set")
+			return
+		}
+		next[i] = TargetSocket{RouteID: r.ID, Socket: r.Socket}
+	}
+
+	addrs, err := c.routeAddrs(target, c.listenAddrs)
+	if err != nil {
+		c.log.Warn("failed to pick listen addresses for a live config update", "error", err)
+		return
+	}
+	for i := range next {
+		next[i].Addr = addrs[i]
+	}
+	if slices.Equal(c.opened, next) {
+		return
+	}
+
+	old := c.opened
+	c.closeSockets()
+	if err := c.openSockets(next); err != nil {
+		c.log.Error("failed to reopen the route listeners after a live config update", "error", err)
+		_ = c.openSockets(old)
+		return
+	}
+	c.log.Info("route listeners follow the updated config")
 }
 
 // Sockets returns the local listeners of a running client
@@ -304,6 +354,11 @@ func (c *TurnableClient) connectBackend(target *config.ClientTarget) error {
 	}
 
 	connHandler.SetLogger(c.log)
+
+	// The hook goes in before Connect so an update arriving with the first session cannot be missed
+	if lu, ok := connHandler.(connection.LiveUpdatable); ok {
+		lu.OnLiveUpdate(c.liveTarget)
+	}
 
 	events, err := connHandler.Connect(target)
 	if err != nil {

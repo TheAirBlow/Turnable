@@ -388,6 +388,13 @@ func (p *staticProvider) setPortHint(id string, port int) {
 	p.routes[id] = r
 }
 
+// setRoute replaces a route of the static provider
+func (p *staticProvider) setRoute(id string, route providers.Route) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.routes[id] = route
+}
+
 // TestConfigUpdate checks that a client with a stale config gets the server's, and again after the server changes it
 func TestConfigUpdate(t *testing.T) {
 	tcpEcho, _ := echoServers(t)
@@ -471,6 +478,147 @@ func TestConfigUpdate(t *testing.T) {
 		t.Fatal("update sent for an unchanged config")
 	case <-time.After(4 * relay.ConfigCheckEvery):
 	}
+}
+
+// TestLiveRouteChanges checks that socket and port hint changes a server pushes while connected
+// move the client's route listeners without a reconnect
+func TestLiveRouteChanges(t *testing.T) {
+	tcpEcho, udpEcho := echoServers(t)
+	dk, err := mlkem.GenerateKey768()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	userUUID := "6f1c2a8e-3b7d-4c9a-9e21-5d4f8b0a7c13"
+	t.Cleanup(func(prev time.Duration) func() { return func() { relay.ConfigCheckEvery = prev } }(relay.ConfigCheckEvery))
+	relay.ConfigCheckEvery = 250 * time.Millisecond
+
+	hint := freePort(t, "tcp")
+	provider := &staticProvider{
+		user:   providers.User{UUID: userUUID},
+		routes: map[string]providers.Route{"flip": {ID: "flip", Target: tcpEcho, Socket: "tcp", Public: true, PortHint: hint}},
+	}
+	platforms := config.NewPlatformMap()
+	platforms.Set("lo", config.PlatformEntry{Platform: "test.loopback", Public: true, Sections: config.Sections{"turn": json.RawMessage(`{"peers":1}`)}})
+
+	serverCfg := config.ServerConfig{
+		Provider:   "static",
+		Public:     true,
+		Platforms:  platforms,
+		PubKey:     base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes()),
+		PrivKey:    base64.StdEncoding.EncodeToString(dk.Bytes()),
+		ListenAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t, "udp"))),
+		Gateway:    "127.0.0.1",
+	}
+	server := NewTurnableServer("srv", &serverCfg, provider)
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Stop() })
+
+	servers := config.ServersConfig{Servers: map[string]config.ServerConfig{"srv": serverCfg}}
+	cfg, err := servers.GenerateClientConfig(map[string]providers.Provider{"static": provider}, userUUID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switcher, target, err := cfg.Switcher("", "", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := make(chan config.ClientConfig, 8)
+	switcher.OnChange(func(c config.ClientConfig) { changes <- c })
+
+	client := NewSwitchingClient(target, switcher.Next)
+	if err := client.Start(nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Stop() })
+
+	select {
+	case ev := <-client.Events():
+		if !ev.Connected {
+			t.Fatalf("client failed to connect: %v", ev.Err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("client never connected")
+	}
+
+	waitSockets := func(want TargetSocket) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; {
+			if got := client.Sockets(); len(got) == 1 && got[0] == want {
+				return
+			} else if time.Now().After(deadline) {
+				t.Fatalf("route listener is %+v, want %+v", got, want)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	waitRoute := func(want config.ClientRoute) {
+		t.Helper()
+		for {
+			select {
+			case c := <-changes:
+				if c.Routes["flip"] == want {
+					return
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("no update setting the route to %+v", want)
+			}
+		}
+	}
+	udpEchoRoundtrip := func(addr string) {
+		t.Helper()
+		conn, err := net.Dial("udp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		msg := []byte("live flip")
+		_, _ = conn.Write(msg)
+		buf := make([]byte, len(msg))
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			t.Fatalf("udp echo after the change: %v", err)
+		}
+		if !bytes.Equal(buf, msg) {
+			t.Fatalf("udp echo mismatch: %q", buf)
+		}
+	}
+
+	local := net.JoinHostPort("127.0.0.1", strconv.Itoa(hint))
+	waitSockets(TargetSocket{RouteID: "flip", Socket: "tcp", Addr: local})
+
+	conn, err := net.Dial("tcp", local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := []byte("before the flip")
+	if _, err := conn.Write(msg); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(msg))
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatalf("tcp echo before the flip: %v", err)
+	}
+	if !bytes.Equal(got, msg) {
+		t.Fatalf("tcp echo mismatch: %q", got)
+	}
+	_ = conn.Close()
+
+	// The route turns into a UDP route, the listener follows without a reconnect
+	provider.setRoute("flip", providers.Route{ID: "flip", Target: udpEcho, Socket: "udp", Public: true, PortHint: hint})
+	waitRoute(config.ClientRoute{Socket: "udp", PortHint: hint})
+	waitSockets(TargetSocket{RouteID: "flip", Socket: "udp", Addr: local})
+	udpEchoRoundtrip(local)
+
+	// A port hint change moves the listener
+	moved := freePort(t, "udp")
+	provider.setRoute("flip", providers.Route{ID: "flip", Target: udpEcho, Socket: "udp", Public: true, PortHint: moved})
+	waitRoute(config.ClientRoute{Socket: "udp", PortHint: moved})
+	waitSockets(TargetSocket{RouteID: "flip", Socket: "udp", Addr: net.JoinHostPort("127.0.0.1", strconv.Itoa(moved))})
+	udpEchoRoundtrip(net.JoinHostPort("127.0.0.1", strconv.Itoa(moved)))
 }
 
 // TestSessionResume checks that a TCP connection survives every peer dying and the platform coming back later

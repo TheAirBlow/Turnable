@@ -189,7 +189,7 @@ func (D *Handler) serveStreams(ctx context.Context, s *signal.Session, info *ses
 			continue
 		}
 
-		user, routes, err := D.authorizeStream(info, st.Route())
+		user, routes, err := D.authorizeStream(info, st)
 		if err != nil {
 			_ = st.Close()
 			if errors.Is(err, errRevoked) {
@@ -288,14 +288,15 @@ func (D *Handler) relayExternalSignaling(user *providers.User, body []byte) ([]b
 
 // clientState is the client side of the handler
 type clientState struct {
-	mu        sync.RWMutex
-	target    *config.ClientTarget
-	session   *clientSession
-	events    *connection.EventStream
-	ctx       context.Context
-	cancel    context.CancelFunc
-	reconnect atomic.Bool
-	setup     sync.Mutex // serializes session setup
+	mu         sync.RWMutex
+	target     *config.ClientTarget
+	session    *clientSession
+	events     *connection.EventStream
+	ctx        context.Context
+	cancel     context.CancelFunc
+	reconnect  atomic.Bool
+	setup      sync.Mutex                 // serializes session setup
+	liveUpdate func(*config.ClientTarget) // engine hook called with every target applied from a server update
 
 	retargeted bool // the target was replaced, so the next reconnect starts a new session
 }

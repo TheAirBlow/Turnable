@@ -10,6 +10,7 @@ import (
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/config/providers"
 	"github.com/theairblow/turnable/pkg/signal"
+	"github.com/theairblow/turnable/pkg/transport"
 )
 
 // Session purposes
@@ -23,16 +24,17 @@ const extSignalRelay byte = 0x01
 
 // authRequest is the client's authorization request, sent once the session keys are set up
 type authRequest struct {
-	UserUUID string      `json:"user_uuid"`         // User's unique UUID
-	Platform string      `json:"platform"`          // ID of the platform entry the client connects through
-	Purpose  string      `json:"purpose,omitempty"` // Session purpose, data when empty
-	Routes   []authRoute `json:"routes,omitempty"`  // Requested routes in session order
+	UserUUID   string      `json:"user_uuid"`             // User's unique UUID
+	Platform   string      `json:"platform"`              // ID of the platform entry the client connects through
+	Purpose    string      `json:"purpose,omitempty"`     // Session purpose, data when empty
+	Routes     []authRoute `json:"routes,omitempty"`      // Requested routes in session order
+	ConfigHash string      `json:"config_hash,omitempty"` // Hash of the client's config, an update follows on the control channel when it is stale
 }
 
 // authRoute is a route requested by an authRequest
 type authRoute struct {
 	ID     string `json:"id"`     // Route ID
-	Socket string `json:"socket"` // Socket protocol
+	Socket string `json:"socket"` // Socket protocol the client believes the route has
 }
 
 // extSignalRequest asks the server's side of a data platform to answer a relayed handshake
@@ -52,10 +54,11 @@ func newAuthRequest(t *config.ClientTarget) authRequest {
 
 // sessionInfo is what the server learned about an authorized session
 type sessionInfo struct {
-	purpose  string
-	platform string
-	user     *providers.User
-	routes   []providers.Route
+	purpose   string
+	platform  string
+	user      *providers.User
+	routes    []providers.Route
+	knownHash string // config hash the client reported at authorization, empty when it sent none
 }
 
 // sessionInfoKey stores a sessionInfo in signal.Session.Values
@@ -89,7 +92,7 @@ func (D *Handler) authorize(s *signal.Session, _ *signal.Link, body []byte) ([]b
 		return nil, err
 	}
 
-	info := &sessionInfo{purpose: req.Purpose, platform: req.Platform, user: user}
+	info := &sessionInfo{purpose: req.Purpose, platform: req.Platform, user: user, knownHash: req.ConfigHash}
 	switch req.Purpose {
 	case purposeSignaling:
 		s.HandleRequest(signal.NSExtSignal, extSignalRelay, func(_ *signal.Link, body []byte) ([]byte, error) {
@@ -108,6 +111,15 @@ func (D *Handler) authorize(s *signal.Session, _ *signal.Link, body []byte) ([]b
 
 	s.Values.Store(sessionInfoKey, info)
 	return nil, nil
+}
+
+// routeIDs lists the IDs of a session's routes
+func routeIDs(routes []providers.Route) []string {
+	ids := make([]string, len(routes))
+	for i, r := range routes {
+		ids[i] = r.ID
+	}
+	return ids
 }
 
 // accessibleEntry returns a platform entry of this server when the user may use it
@@ -134,13 +146,15 @@ func (D *Handler) recheck(info *sessionInfo) (*providers.User, error) {
 	return user, nil
 }
 
-// authorizeStream rechecks the access behind a stream and returns the current user and the session's routes with the opened one refreshed
-func (D *Handler) authorizeStream(info *sessionInfo, idx byte) (*providers.User, []providers.Route, error) {
+// authorizeStream rechecks the access behind a channel and returns the current user and the session's
+// routes with the opened one refreshed to its current socket
+func (D *Handler) authorizeStream(info *sessionInfo, st *transport.Stream) (*providers.User, []providers.Route, error) {
 	user, err := D.recheck(info)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	idx := st.Route()
 	granted := info.routes[idx]
 	route, err := D.provider.GetRoute(granted.ID)
 	if err != nil {
@@ -149,8 +163,12 @@ func (D *Handler) authorizeStream(info *sessionInfo, idx byte) (*providers.User,
 	if !user.Routes.Allows(route.ID, route.Public) {
 		return nil, nil, fmt.Errorf("user %s is not authorized for route %s", user.UUID, route.ID)
 	}
-	if route.Socket != granted.Socket {
-		return nil, nil, fmt.Errorf("route %s changed its socket from %s to %s", route.ID, granted.Socket, route.Socket)
+	want := "tcp"
+	if st.Datagram() {
+		want = "udp"
+	}
+	if route.Socket != want {
+		return nil, nil, fmt.Errorf("route %s is a %s route, the channel is %s", route.ID, route.Socket, want)
 	}
 
 	routes := slices.Clone(info.routes)
@@ -158,7 +176,9 @@ func (D *Handler) authorizeStream(info *sessionInfo, idx byte) (*providers.User,
 	return user, routes, nil
 }
 
-// authorizeRoutes resolves the requested routes and checks the user may use each of them
+// authorizeRoutes resolves the requested routes and checks the user may use each of them.
+// The grant follows the provider's current socket, a client with a stale one learns it from the update
+// answered with authorization.
 func (D *Handler) authorizeRoutes(user *providers.User, requested []authRoute) ([]providers.Route, error) {
 	if len(requested) == 0 {
 		return nil, errors.New("authorization request has no routes")
@@ -175,9 +195,6 @@ func (D *Handler) authorizeRoutes(user *providers.User, requested []authRoute) (
 		}
 		if !user.Routes.Allows(route.ID, route.Public) {
 			return nil, fmt.Errorf("user %s is not authorized for route %s", user.UUID, route.ID)
-		}
-		if cr.Socket != route.Socket {
-			return nil, fmt.Errorf("route %d (%q): expected socket %s, got %s", i, cr.ID, route.Socket, cr.Socket)
 		}
 		routes = append(routes, *route)
 	}

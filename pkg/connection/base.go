@@ -70,6 +70,11 @@ type Retargetable interface {
 	Retarget(target *config.ClientTarget) // Replaces the target without dropping the live connection
 }
 
+// LiveUpdatable is implemented by client handlers whose target the server can update while connected
+type LiveUpdatable interface {
+	OnLiveUpdate(fn func(target *config.ClientTarget)) // Receives every target applied from a server update
+}
+
 // ServerClient represents a server client
 type ServerClient struct {
 	Address     net.Addr          // IP and port of the client

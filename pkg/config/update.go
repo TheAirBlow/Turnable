@@ -78,7 +78,8 @@ func (c ClientConfig) Apply(serverID string, u ClientUpdate) (ClientConfig, erro
 	return out, nil
 }
 
-// BuildClientUpdate builds the update of a user who holds the given routes on this server
+// BuildClientUpdate builds the update of a user who holds the given routes on this server.
+// Routes that are gone or that the user lost are skipped, so the routes that remain keep syncing.
 func (s ServerConfig) BuildClientUpdate(serverID string, provider providers.Provider, userUUID string, routeIDs []string) (ClientUpdate, error) {
 	user, err := provider.GetUser(userUUID)
 	if err != nil {
@@ -100,15 +101,15 @@ func (s ServerConfig) BuildClientUpdate(serverID string, provider providers.Prov
 	for _, id := range slices.Sorted(slices.Values(routeIDs)) {
 		route, err := provider.GetRoute(id)
 		if err != nil {
-			return ClientUpdate{}, fmt.Errorf("failed to resolve route %s: %w", id, err)
+			continue
 		}
 		if !user.Routes.Allows(route.ID, route.Public) {
-			return ClientUpdate{}, fmt.Errorf("user %s is not authorized for route %s", user.UUID, route.ID)
+			continue
 		}
 
 		patched, err := patchRoute(*route, user)
 		if err != nil {
-			return ClientUpdate{}, err
+			continue
 		}
 
 		update.Routes[id] = clientRoute(patched)

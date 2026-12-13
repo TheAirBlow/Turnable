@@ -148,7 +148,16 @@ func (D *Handler) connectSession() error {
 		return err
 	}
 
-	auth, _ := json.Marshal(newAuthRequest(target))
+	req := newAuthRequest(target)
+	if target.Updated != nil {
+		if hash, err := target.Update().Hash(); err != nil {
+			D.logger().Warn("failed to hash the client config", "error", err)
+		} else {
+			req.ConfigHash = hash
+		}
+	}
+	auth, _ := json.Marshal(req)
+
 	sess, err := D.handshake(ctx, p, target.Server.PubKey, auth)
 	if err != nil {
 		cancel()
@@ -366,7 +375,8 @@ func (D *Handler) dialSession(ctx context.Context, plat platform.Session, pubKey
 	if err != nil {
 		return nil, fmt.Errorf("dial primary peer: %w", err)
 	}
-	return D.handshake(ctx, p, pubKey, auth)
+	sess, err := D.handshake(ctx, p, pubKey, auth)
+	return sess, err
 }
 
 // handshake performs the session handshake and authorization over an already dialed primary peer
@@ -380,6 +390,25 @@ func (D *Handler) handshake(ctx context.Context, p peer.Peer, pubKey string, aut
 		return nil, fmt.Errorf("%w: %s", connection.ErrFatal, rejected.Msg)
 	}
 	return sess, err
+}
+
+// OnLiveUpdate sets the function called with every target applied from a server update
+func (D *Handler) OnLiveUpdate(fn func(*config.ClientTarget)) {
+	c := &D.client
+	c.mu.Lock()
+	c.liveUpdate = fn
+	c.mu.Unlock()
+}
+
+// notifyLiveUpdate tells the engine about a target the server updated while connected
+func (D *Handler) notifyLiveUpdate(target *config.ClientTarget) {
+	c := &D.client
+	c.mu.RLock()
+	fn := c.liveUpdate
+	c.mu.RUnlock()
+	if fn != nil {
+		fn(target)
+	}
 }
 
 // maintainPeers keeps the configured number of peers joined and rebuilds a dead session

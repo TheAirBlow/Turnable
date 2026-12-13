@@ -42,25 +42,27 @@ func readFrame(r io.Reader, limit int) ([]byte, error) {
 	return body, err
 }
 
-// serveControl sends the client its updated config now and whenever it changes, until the session ends
+// serveControl sends the client its updated config now and whenever it changes, until the session ends.
+// The hash the client reported at authorization already tells what it holds, so a stale one is answered
+// at once, without waiting for anything on the stream. A client that reported none sends it there instead.
 func (D *Handler) serveControl(ctx context.Context, conn io.ReadWriteCloser, s *signal.Session, info *sessionInfo) {
 	defer conn.Close()
 
-	known, err := readFrame(conn, 64)
-	if err != nil {
-		return
+	last := info.knownHash
+	if last == "" {
+		known, err := readFrame(conn, 64)
+		if err != nil {
+			return
+		}
+		last = string(known)
 	}
-	last := string(known)
 
-	routeIDs := make([]string, len(info.routes))
-	for i, r := range info.routes {
-		routeIDs[i] = r.ID
-	}
+	ids := routeIDs(info.routes)
 
 	ticker := time.NewTicker(ConfigCheckEvery)
 	defer ticker.Stop()
 	for {
-		update, err := D.serverConfig.BuildClientUpdate(D.serverID, D.provider, info.user.UUID, routeIDs)
+		update, err := D.serverConfig.BuildClientUpdate(D.serverID, D.provider, info.user.UUID, ids)
 		if err != nil {
 			if _, rerr := D.recheck(info); rerr != nil {
 				D.logger().Info("closing session that lost its access", "user", info.user.UUID, "session", s.ID, "reason", rerr)
@@ -155,11 +157,16 @@ func (D *Handler) applyUpdate(target *config.ClientTarget, update config.ClientU
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.target != target {
+		c.mu.Unlock()
 		return nil, nil
 	}
 	c.target = next
+	fn := c.liveUpdate
+	c.mu.Unlock()
+	if fn != nil {
+		fn(next)
+	}
 	D.logger().Info("client config updated by server")
 	return next, nil
 }
