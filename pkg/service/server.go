@@ -1004,7 +1004,7 @@ func (s *Server) updateInstance(req *pb.UpdateInstanceRequest) (err error) {
 	follow := req.SubscriptionOption != nil || req.SubscriptionOptionName != nil
 	if inst.server != nil {
 		switch {
-		case len(req.ListenAddrs) > 0:
+		case len(req.ListenAddrs) > 0 || req.ResetListenAddrs:
 			return errors.New("listen addresses can only be set on client instances")
 		case platformChanged:
 			return errors.New("platform settings can only be set on client instances")
@@ -1072,7 +1072,9 @@ func (s *Server) updateInstance(req *pb.UpdateInstanceRequest) (err error) {
 		if follow {
 			sp.config = opt.URL
 		}
-		if len(req.ListenAddrs) > 0 {
+		if req.ResetListenAddrs {
+			sp.listenAddrs = nil
+		} else if len(req.ListenAddrs) > 0 {
 			sp.listenAddrs = req.ListenAddrs
 		}
 		if req.ServerId != nil {
@@ -1127,7 +1129,7 @@ func (s *Server) updateInstance(req *pb.UpdateInstanceRequest) (err error) {
 		}
 	}
 
-	if req.Config != nil || len(req.ListenAddrs) > 0 || platformChanged || req.ServerId != nil || req.ProviderUuid != nil {
+	if req.Config != nil || len(req.ListenAddrs) > 0 || req.ResetListenAddrs || platformChanged || req.ServerId != nil || req.ProviderUuid != nil {
 		// A connected client takes the change in place, anything else is rebuilt so it applies at once
 		var applied bool
 		var err error

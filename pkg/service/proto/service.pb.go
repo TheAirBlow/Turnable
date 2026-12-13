@@ -1693,6 +1693,7 @@ type UpdateInstanceRequest struct {
 	ServerId               *string                `protobuf:"bytes,12,opt,name=server_id,json=serverId,proto3,oneof" json:"server_id,omitempty"`                                             // clients: server to connect to, servers: server ID in user access rules
 	ProviderUuid           *string                `protobuf:"bytes,13,opt,name=provider_uuid,json=providerUuid,proto3,oneof" json:"provider_uuid,omitempty"`                                 // servers only: provider to run on, restarts the instance
 	SubscriptionOptionName *string                `protobuf:"bytes,14,opt,name=subscription_option_name,json=subscriptionOptionName,proto3,oneof" json:"subscription_option_name,omitempty"` // clients of a subscription group only: name of the connection to follow, takes precedence over subscription_option
+	ResetListenAddrs       bool                   `protobuf:"varint,15,opt,name=reset_listen_addrs,json=resetListenAddrs,proto3" json:"reset_listen_addrs,omitempty"`                        // clients only: drops custom listen addresses so Turnable uses defaults and port hints
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1823,6 +1824,13 @@ func (x *UpdateInstanceRequest) GetSubscriptionOptionName() string {
 		return *x.SubscriptionOptionName
 	}
 	return ""
+}
+
+func (x *UpdateInstanceRequest) GetResetListenAddrs() bool {
+	if x != nil {
+		return x.ResetListenAddrs
+	}
+	return false
 }
 
 // UpdateInstanceResponse is sent in reply to UpdateInstanceRequest
@@ -9563,7 +9571,7 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\"/\n" +
 	"\x17RestartInstanceResponse\x12\x14\n" +
-	"\x05error\x18\x01 \x01(\tR\x05error\"\xde\x05\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\"\x8c\x06\n" +
 	"\x15UpdateInstanceRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12\x17\n" +
@@ -9582,7 +9590,8 @@ const file_pkg_service_proto_service_proto_rawDesc = "" +
 	"\tserver_id\x18\f \x01(\tH\bR\bserverId\x88\x01\x01\x12(\n" +
 	"\rprovider_uuid\x18\r \x01(\tH\tR\fproviderUuid\x88\x01\x01\x12=\n" +
 	"\x18subscription_option_name\x18\x0e \x01(\tH\n" +
-	"R\x16subscriptionOptionName\x88\x01\x01B\a\n" +
+	"R\x16subscriptionOptionName\x88\x01\x01\x12,\n" +
+	"\x12reset_listen_addrs\x18\x0f \x01(\bR\x10resetListenAddrsB\a\n" +
 	"\x05_nameB\f\n" +
 	"\n" +
 	"_autostartB\t\n" +

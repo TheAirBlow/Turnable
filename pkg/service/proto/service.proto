@@ -210,6 +210,7 @@ message UpdateInstanceRequest {
   optional string server_id = 12; // clients: server to connect to, servers: server ID in user access rules
   optional string provider_uuid = 13; // servers only: provider to run on, restarts the instance
   optional string subscription_option_name = 14; // clients of a subscription group only: name of the connection to follow, takes precedence over subscription_option
+  bool reset_listen_addrs = 15; // clients only: drops custom listen addresses so Turnable uses defaults and port hints
 }
 
 // UpdateInstanceResponse is sent in reply to UpdateInstanceRequest
