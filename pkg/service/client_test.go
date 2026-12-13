@@ -199,3 +199,42 @@ func TestSlowRequestsRunAlongside(t *testing.T) {
 		t.Fatal("the probe was not canceled")
 	}
 }
+
+func TestClientNameFallback(t *testing.T) {
+	key := testKey(t)
+	namedCfg := testClientURL(t, key, "203.0.113.1:5000", "From Config")
+	unnamedCfg := testClientURL(t, key, "203.0.113.1:5000", "")
+	s := startTestService(t)
+	g := s.ensureDefaultGroup()
+
+	id, err := s.addClient(&pb.AddClientRequest{Config: namedCfg, GroupId: g.ID}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.instance(id).Info().Name; got != "From Config" {
+		t.Fatalf("empty request name with named config: got %q, want %q", got, "From Config")
+	}
+
+	id, err = s.addClient(&pb.AddClientRequest{Config: namedCfg, GroupId: g.ID, Name: "Explicit"}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.instance(id).Info().Name; got != "Explicit" {
+		t.Fatalf("explicit request name: got %q, want %q", got, "Explicit")
+	}
+
+	id, err = s.addClient(&pb.AddClientRequest{Config: unnamedCfg, GroupId: g.ID}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.instance(id).Info().Name; got != "Unnamed" {
+		t.Fatalf("empty request and config name: got %q, want %q", got, "Unnamed")
+	}
+
+	if err := s.loadStopped(persistRecord{ID: "restored-named", Type: "client", Config: namedCfg, GroupID: g.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.instance("restored-named").Info().Name; got != "From Config" {
+		t.Fatalf("restored stopped client with empty name: got %q, want %q", got, "From Config")
+	}
+}

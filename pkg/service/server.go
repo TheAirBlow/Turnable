@@ -480,6 +480,17 @@ func resolveInstanceName(provided string) string {
 	return "Unnamed"
 }
 
+// resolveClientName returns the provided name, the config's display name, or "Unnamed"
+func resolveClientName(provided, rawConfig string) string {
+	if name := strings.TrimSpace(provided); name != "" {
+		return name
+	}
+	if cfg, err := config.ParseClientConfig([]byte(rawConfig)); err == nil {
+		return resolveInstanceName(cfg.Name)
+	}
+	return "Unnamed"
+}
+
 // buildInstance creates the engine of an instance without starting it
 func (s *Server) buildInstance(sp instanceSpec) (*Instance, error) {
 	inst := &Instance{
@@ -581,7 +592,7 @@ func (s *Server) addClient(req *pb.AddClientRequest, restored *restoredMember, s
 
 	sp := instanceSpec{
 		id:            id,
-		name:          resolveInstanceName(req.Name),
+		name:          resolveClientName(req.Name, cfg),
 		config:        cfg,
 		autostart:     req.Autostart,
 		listenAddrs:   req.ListenAddrs,
@@ -1670,9 +1681,14 @@ func (s *Server) loadStopped(rec persistRecord) error {
 		return err
 	}
 
+	name := resolveInstanceName(rec.Name)
+	if rec.Type != "server" {
+		name = resolveClientName(rec.Name, rec.Config)
+	}
+
 	sp := instanceSpec{
 		id:            id,
-		name:          resolveInstanceName(rec.Name),
+		name:          name,
 		config:        rec.Config,
 		autostart:     rec.Autostart,
 		providerUUID:  rec.ProviderUUID,
