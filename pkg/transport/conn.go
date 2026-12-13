@@ -21,9 +21,17 @@ const (
 	datagramQueueMax = 512             // queued outgoing datagrams before the oldest is dropped
 	acceptQueue      = 64              // streams waiting to be accepted
 	closedStreamTTL  = 2 * time.Minute // how long late frames of a closed stream are ignored
+	spuriousLossTTL  = 5 * time.Second // how long declared-lost packet numbers are kept to spot reordering
 	maxLoopWait      = 5 * time.Millisecond
 	ackPathSlack     = 5 * time.Millisecond // extra RTT beyond 1.5x the lowest at which a path still carries acks
 )
+
+// lostRecord tracks a recently declared-lost packet to detect spurious loss caused by reordering
+type lostRecord struct {
+	path    *path
+	pathSeq uint64
+	at      time.Time
+}
 
 // Conn aggregates every link of a signaling session into one multiplexed connection
 type Conn struct {
@@ -34,9 +42,10 @@ type Conn struct {
 	mu    sync.Mutex
 	paths map[int]*path
 
-	nextPN uint32
-	ackRR  int // rotation counter of ack-only packets
-	sent   map[uint32]*sentPacket
+	nextPN   uint32
+	ackRR    int // rotation counter of ack-only packets
+	sent     map[uint32]*sentPacket
+	spurious map[uint32]lostRecord // recently declared-lost packets, for spurious-loss detection
 
 	recv       rangeSet
 	recvAt     time.Time // when the largest packet number was received
@@ -64,17 +73,18 @@ func New(s *signal.Session, log *slog.Logger) *Conn {
 		log = slog.Default()
 	}
 	c := &Conn{
-		s:       s,
-		client:  s.IsClient(),
-		log:     log,
-		paths:   map[int]*path{},
-		sent:    map[uint32]*sentPacket{},
-		streams: map[uint32]*Stream{},
-		gone:    map[uint32]time.Time{},
-		nextID:  1,
-		accept:  make(chan *Stream, acceptQueue),
-		wake:    make(chan struct{}, 1),
-		done:    make(chan struct{}),
+		s:        s,
+		client:   s.IsClient(),
+		log:      log,
+		paths:    map[int]*path{},
+		sent:     map[uint32]*sentPacket{},
+		spurious: map[uint32]lostRecord{},
+		streams:  map[uint32]*Stream{},
+		gone:     map[uint32]time.Time{},
+		nextID:   1,
+		accept:   make(chan *Stream, acceptQueue),
+		wake:     make(chan struct{}, 1),
+		done:     make(chan struct{}),
 	}
 	s.Handle(signal.NSTransport, c.receive)
 	s.SetObserver(c)
@@ -211,6 +221,9 @@ func (c *Conn) flush(now time.Time) time.Duration {
 	}
 
 	for _, p := range c.paths {
+		if !p.probeRTTUntil.IsZero() && !now.Before(p.probeRTTUntil) {
+			p.endProbeRTT(now)
+		}
 		c.detectLoss(p, now)
 		if !p.ptoDeadline.IsZero() {
 			if !now.Before(p.ptoDeadline) {
@@ -301,7 +314,7 @@ func (c *Conn) pickPath(now time.Time) *path {
 	var bestETA time.Duration
 	for _, p := range c.paths {
 		size := p.link.MaxPayload()
-		if !p.canSend(size) || (p.pacerNext.After(now) && p.burst >= maxBurst) {
+		if !p.canSend(size) || p.pacerNext.After(now) {
 			continue
 		}
 		eta := p.eta(now, size)
@@ -410,12 +423,17 @@ func (c *Conn) takeCtrl(frames []frame, budget int) ([]frame, int) {
 	return frames, budget
 }
 
-// takeDatagrams moves queued datagrams into a packet
+// takeDatagrams moves queued datagrams into a packet, assigning sequence numbers on transmit
 func (c *Conn) takeDatagrams(frames []frame, budget int) ([]frame, int) {
 	i := 0
 	for ; i < len(c.dgrams) && c.dgrams[i].size() <= budget; i++ {
-		frames = append(frames, c.dgrams[i])
-		budget -= c.dgrams[i].size()
+		f := c.dgrams[i]
+		if st := c.streams[f.stream]; st != nil {
+			f.seq = st.sendSeq
+			st.sendSeq++
+		}
+		frames = append(frames, f)
+		budget -= f.size()
 	}
 	for _, f := range c.dgrams[:i] {
 		c.dgramBytes -= f.size()
@@ -585,6 +603,11 @@ func (c *Conn) onAck(f *frame, now time.Time) {
 		for pn := r.lo; ; pn++ {
 			if sp := c.sent[pn]; sp != nil {
 				c.acked(sp, now, newest)
+			} else if lr, ok := c.spurious[pn]; ok {
+				delete(c.spurious, pn)
+				if _, alive := c.paths[lr.path.link.ID]; alive {
+					lr.path.onSpuriousLoss(lr.pathSeq)
+				}
 			}
 			if pn == r.hi {
 				break
@@ -632,7 +655,7 @@ func (c *Conn) detectLoss(p *path, now time.Time) {
 		p.trimSent()
 		return
 	}
-	threshold := max(p.srtt, p.latest)*timeThreshold/8 + maxAckDelay
+	threshold := max(max(p.srtt, p.latest)*timeThreshold/8, p.srtt+4*p.rttvar) + maxAckDelay
 	for _, sp := range p.sent {
 		if sp.done {
 			continue
@@ -640,7 +663,7 @@ func (c *Conn) detectLoss(p *path, now time.Time) {
 		if sp.pathSeq >= p.largestAck {
 			break
 		}
-		if sp.pathSeq+packetThreshold <= p.largestAck || now.Sub(sp.sentAt) > threshold {
+		if sp.pathSeq+p.reorderThresh <= p.largestAck || now.Sub(sp.sentAt) > threshold {
 			c.lost(sp, now)
 		}
 	}
@@ -651,6 +674,7 @@ func (c *Conn) detectLoss(p *path, now time.Time) {
 func (c *Conn) lost(sp *sentPacket, now time.Time) {
 	sp.done = true
 	delete(c.sent, sp.pn)
+	c.spurious[sp.pn] = lostRecord{path: sp.path, pathSeq: sp.pathSeq, at: now}
 	sp.path.onLost(sp.size)
 	c.requeue(sp)
 }
@@ -699,7 +723,7 @@ func (c *Conn) reorderHold() time.Duration {
 		jitter = max(jitter, p.rttvar)
 		first = false
 	}
-	return min(max((hi-lo)/2+2*jitter, 2*time.Millisecond), 50*time.Millisecond)
+	return min(max((hi-lo)/2+4*jitter, 2*time.Millisecond), 150*time.Millisecond)
 }
 
 // flushReorder releases datagrams whose gaps waited too long, returning the next deadline
@@ -718,11 +742,16 @@ func (c *Conn) flushReorder(now time.Time) (time.Duration, bool) {
 	return next, ok
 }
 
-// pruneGone forgets closed stream IDs once late frames can no longer arrive
+// pruneGone forgets closed stream IDs and aged spurious-loss records
 func (c *Conn) pruneGone(now time.Time) {
 	for id, at := range c.gone {
 		if now.Sub(at) > closedStreamTTL {
 			delete(c.gone, id)
+		}
+	}
+	for pn, lr := range c.spurious {
+		if now.Sub(lr.at) > spuriousLossTTL {
+			delete(c.spurious, pn)
 		}
 	}
 }

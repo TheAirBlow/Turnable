@@ -12,14 +12,21 @@ import (
 
 // Stream buffer sizes
 const (
-	streamWindow   = 4 << 20                // receive window advertised per stream
-	sendBufferMax  = 1 << 20                // most unsent bytes one stream may queue
-	sendBufferMin  = 16 << 10               // fewest unsent bytes a stream may queue, so slow paths still make progress
-	sendQueueDelay = 150 * time.Millisecond // queueing delay the unsent data of all streams may add
-	datagramBuffer = 512                    // received datagrams waiting to be read
-	heldMax        = 1024                   // out-of-order datagrams held before forcing a flush
-	maxStreams     = 4096                   // streams the remote side may have open at once
+	streamWindow     = 4 << 20               // receive window advertised per stream
+	sendBufferMax    = 1 << 20               // most unsent bytes one stream may queue
+	sendBufferMin    = 16 << 10              // fewest unsent bytes a stream may queue, so slow paths still make progress
+	sendQueueDelay   = 80 * time.Millisecond // queueing delay the unsent data of all streams may add
+	smallDatagramMax = 256                   // datagrams at or below this size (ACKs, pings, handshakes) get extra queue headroom
+	datagramBuffer   = 512                   // received datagrams waiting to be read
+	heldMax          = 1024                  // out-of-order datagrams held before forcing a flush
+	maxStreams       = 4096                  // streams the remote side may have open at once
 )
+
+// heldDatagram is an out-of-order datagram waiting for a gap to fill
+type heldDatagram struct {
+	data []byte
+	at   time.Time
+}
 
 // ErrReset is returned by operations on a stream the remote side aborted
 var ErrReset = errors.New("stream reset by remote")
@@ -52,7 +59,7 @@ type Stream struct {
 	sendSeq  uint32
 	recvSeq  uint32
 	seqInit  bool
-	held     map[uint32][]byte
+	held     map[uint32]heldDatagram
 	heldAt   time.Time
 	ready    [][]byte
 	lastSeen time.Time
@@ -75,7 +82,7 @@ func (c *Conn) newStream(id uint32, route byte, dgram bool) *Stream {
 		advertised: streamWindow,
 		finAt:      -1,
 		segments:   map[uint64][]byte{},
-		held:       map[uint32][]byte{},
+		held:       map[uint32]heldDatagram{},
 		lastSeen:   time.Now(),
 	}
 	c.streams[id] = st
@@ -253,52 +260,60 @@ func (st *Stream) maybeDone() {
 	}
 }
 
-// onDatagram reorders a received datagram, delivering it in sequence
+// onDatagram reorders a received datagram, delivering late arrivals immediately instead of dropping them
 func (st *Stream) onDatagram(seq uint32, data []byte, now time.Time) {
 	st.lastSeen = now
 	if !st.seqInit {
 		st.recvSeq, st.seqInit = seq, true
 	}
 	if int32(seq-st.recvSeq) < 0 {
+		// Reordered past the hold window: deliver immediately rather than turning reordering into loss
+		st.deliver(append([]byte(nil), data...))
 		return
 	}
 	if seq != st.recvSeq {
 		if _, dup := st.held[seq]; !dup {
-			st.held[seq] = append([]byte(nil), data...)
+			st.held[seq] = heldDatagram{data: append([]byte(nil), data...), at: now}
 			if st.heldAt.IsZero() {
 				st.heldAt = now
 			}
 		}
 		if len(st.held) >= heldMax {
-			st.skipGap(now)
+			st.skipGap()
 		}
 		return
 	}
 	st.deliver(append([]byte(nil), data...))
 	st.recvSeq++
-	st.drainHeld(now)
+	st.drainHeld()
 }
 
-// drainHeld delivers held datagrams that became in-order
-func (st *Stream) drainHeld(now time.Time) {
+// drainHeld delivers held datagrams that became in-order and updates heldAt to the oldest remaining entry
+func (st *Stream) drainHeld() {
 	for {
 		d, ok := st.held[st.recvSeq]
 		if !ok {
 			break
 		}
 		delete(st.held, st.recvSeq)
-		st.deliver(d)
+		st.deliver(d.data)
 		st.recvSeq++
 	}
 	if len(st.held) == 0 {
 		st.heldAt = time.Time{}
-	} else {
-		st.heldAt = now
+		return
 	}
+	var oldest time.Time
+	for _, h := range st.held {
+		if oldest.IsZero() || h.at.Before(oldest) {
+			oldest = h.at
+		}
+	}
+	st.heldAt = oldest
 }
 
 // skipGap gives up on missing datagrams and resumes at the oldest held one
-func (st *Stream) skipGap(now time.Time) {
+func (st *Stream) skipGap() {
 	first := true
 	var lowest uint32
 	for seq := range st.held {
@@ -310,7 +325,7 @@ func (st *Stream) skipGap(now time.Time) {
 		return
 	}
 	st.recvSeq = lowest
-	st.drainHeld(now)
+	st.drainHeld()
 }
 
 // flushHeld skips a gap that waited longer than hold, returning the time left on the current gap
@@ -321,7 +336,7 @@ func (st *Stream) flushHeld(now time.Time, hold time.Duration) (time.Duration, b
 	if wait := hold - now.Sub(st.heldAt); wait > 0 {
 		return wait, true
 	}
-	st.skipGap(now)
+	st.skipGap()
 	if st.heldAt.IsZero() {
 		return 0, false
 	}
@@ -393,15 +408,18 @@ func (st *Stream) Write(p []byte) (int, error) {
 		if len(p) > c.maxDatagram() {
 			return len(p), nil
 		}
-		f := frame{typ: frameDatagram, stream: st.id, route: st.route, seq: st.sendSeq, data: append([]byte(nil), p...)}
+		f := frame{typ: frameDatagram, stream: st.id, route: st.route, data: append([]byte(nil), p...)}
+		budget := max(c.queueBudget(), sendBufferMin)
+		maxLen := datagramQueueMax
+		if len(p) <= smallDatagramMax {
+			budget *= 2
+			maxLen += 64
+		}
+		if len(c.dgrams) > 0 && (len(c.dgrams) >= maxLen || c.dgramBytes+f.size() > budget) {
+			return len(p), nil
+		}
 		c.dgramBytes += f.size()
 		c.dgrams = append(c.dgrams, f)
-		budget := max(c.queueBudget(), sendBufferMin)
-		for len(c.dgrams) > 1 && (len(c.dgrams) > datagramQueueMax || c.dgramBytes > budget) {
-			c.dgramBytes -= c.dgrams[0].size()
-			c.dgrams = c.dgrams[1:]
-		}
-		st.sendSeq++
 		c.notify()
 		return len(p), nil
 	}

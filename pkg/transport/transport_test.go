@@ -326,3 +326,140 @@ func TestSendQueueBounded(t *testing.T) {
 		t.Errorf("%d bytes queued, above the %d byte budget", queued, limit)
 	}
 }
+
+// TestPacerEnforcesRate checks that a path paces packets instead of bursting past its rate limit
+func TestPacerEnforcesRate(t *testing.T) {
+	const rate = 200 * 1024
+	client, server := setup(t, []pathProfile{
+		{delay: 15 * time.Millisecond, rate: rate, queue: 16},
+		{delay: 15 * time.Millisecond, rate: rate, queue: 16},
+		{delay: 15 * time.Millisecond, rate: rate, queue: 16},
+		{delay: 15 * time.Millisecond, rate: rate, queue: 16},
+	})
+
+	payload := make([]byte, 2<<20)
+	_, _ = rand.Read(payload)
+
+	st, err := client.OpenStream(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, _ = st.Write(payload)
+		_ = st.Close()
+	}()
+
+	remote, err := server.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("payload mismatch: got %d bytes, want %d", len(got), len(payload))
+	}
+
+	client.mu.Lock()
+	var lost int
+	for _, p := range client.paths {
+		lost += p.lostTotal
+	}
+	client.mu.Unlock()
+	t.Logf("total path losses under tight queue: %d", lost)
+	if lost > 50 && !raceEnabled {
+		t.Errorf("pacer caused %d losses on lossless rate-limited paths", lost)
+	}
+}
+
+// TestDatagramLateArrivalAndSmallPriority checks that late reordered datagrams are delivered and small datagrams survive bulk overflow
+func TestDatagramLateArrivalAndSmallPriority(t *testing.T) {
+	c := &Conn{
+		paths:    map[int]*path{},
+		sent:     map[uint32]*sentPacket{},
+		spurious: map[uint32]lostRecord{},
+		streams:  map[uint32]*Stream{},
+		gone:     map[uint32]time.Time{},
+		wake:     make(chan struct{}, 1),
+		done:     make(chan struct{}),
+	}
+	st := c.newStream(1, 0, true)
+
+	now := time.Now()
+	// Deliver seq 1 and 2 ahead of seq 0, then force skipGap
+	st.onDatagram(1, []byte("one"), now)
+	st.onDatagram(2, []byte("two"), now.Add(time.Millisecond))
+	st.skipGap()
+	if len(st.ready) != 2 {
+		t.Fatalf("expected 2 ready datagrams after skipGap, got %d", len(st.ready))
+	}
+
+	// Late arrival of seq 0 must still be delivered rather than dropped
+	st.onDatagram(0, []byte("zero"), now.Add(60*time.Millisecond))
+	if len(st.ready) != 3 || string(st.ready[2]) != "zero" {
+		t.Fatalf("expected late datagram to be delivered, ready=%d", len(st.ready))
+	}
+
+	// Saturate queue with large datagrams; large tail-drops, small datagram still fits, and sendSeq stays contiguous
+	large := make([]byte, 1200)
+	for range 64 {
+		if _, err := st.Write(large); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beforeSmall := len(c.dgrams)
+	if _, err := st.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.dgrams) != beforeSmall+1 {
+		t.Fatalf("small datagram was dropped under bulk queue pressure: len %d -> %d", beforeSmall, len(c.dgrams))
+	}
+	if st.sendSeq != 0 {
+		t.Fatalf("sendSeq incremented before transmit: got %d", st.sendSeq)
+	}
+
+	// Assigning seq on transmit produces contiguous sequence numbers with no gaps
+	c.mu.Lock()
+	var frames []frame
+	frames, _ = c.takeDatagrams(frames, 100000)
+	c.mu.Unlock()
+	for i, f := range frames {
+		if f.seq != uint32(i) {
+			t.Fatalf("frame %d has seq %d, want %d", i, f.seq, i)
+		}
+	}
+}
+
+// TestProbeRTTDrainsWindow checks that minRTT window expiry triggers a brief drain before updating minRTT
+func TestProbeRTTDrainsWindow(t *testing.T) {
+	p := newPath(nil)
+	t0 := time.Now()
+	p.onRTT(40*time.Millisecond, 0, t0)
+	if p.minRTT != 40*time.Millisecond {
+		t.Fatalf("minRTT = %v, want 40ms", p.minRTT)
+	}
+
+	// Sustained inflated RTT past minRTTWindow starts ProbeRTT rather than immediately poisoning minRTT
+	t1 := t0.Add(minRTTWindow + time.Second)
+	p.onRTT(200*time.Millisecond, 0, t1)
+	if p.probeRTTUntil.IsZero() {
+		t.Fatal("expected ProbeRTT to start after minRTTWindow")
+	}
+	if p.cwnd() != minCwnd {
+		t.Fatalf("cwnd during ProbeRTT = %d, want %d", p.cwnd(), minCwnd)
+	}
+	if p.minRTT != 40*time.Millisecond {
+		t.Fatalf("minRTT changed before ProbeRTT finished: %v", p.minRTT)
+	}
+
+	// Lower sample during drain becomes the new minRTT once ProbeRTT ends
+	p.onRTT(55*time.Millisecond, 0, t1.Add(100*time.Millisecond))
+	p.onRTT(60*time.Millisecond, 0, t1.Add(probeRTTDuration+time.Millisecond))
+	if !p.probeRTTUntil.IsZero() {
+		t.Fatal("ProbeRTT did not end after probeRTTDuration")
+	}
+	if p.minRTT != 55*time.Millisecond {
+		t.Fatalf("minRTT after ProbeRTT = %v, want 55ms", p.minRTT)
+	}
+}

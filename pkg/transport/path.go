@@ -8,22 +8,24 @@ import (
 
 // Congestion and recovery constants
 const (
-	initialRTT      = 300 * time.Millisecond
-	minCwnd         = 4 * 1200
-	initialCwnd     = 32 * 1200
-	maxCwnd         = 16 << 20
-	packetThreshold = 3 // later packets acked on the same path before one counts as lost
-	timeThreshold   = 9 // time threshold is 9/8 of the RTT
-	maxPTOCount     = 7 // consecutive probe timeouts before a path is declared dead
-	ptoLossCount    = 2 // consecutive probe timeouts before in-flight packets count as lost, a single one may be a delayed ack
-	maxAckDelay     = 10 * time.Millisecond
-	pingInterval    = time.Second
-	minRTTWindow    = 10 * time.Second
-	bwWindowRounds  = 10   // round trips the max bandwidth sample is kept for
-	startupGain     = 2.0  // pacing and window gain while searching for the path's capacity
-	lossBackoff     = 0.15 // per-round loss rate treated as congestion rather than random loss
-	minRoundLoss    = 2    // lost packets a round needs before its loss rate counts
-	maxBurst        = 4    // packets a path may send back to back before pacing applies
+	initialRTT       = 300 * time.Millisecond
+	minCwnd          = 4 * 1200
+	initialCwnd      = 32 * 1200
+	maxCwnd          = 16 << 20
+	packetThreshold  = 3  // initial later packets acked on the same path before one counts as lost
+	maxReorderThresh = 16 // upper bound on the per-path reordering threshold
+	timeThreshold    = 9  // time threshold is 9/8 of the RTT
+	maxPTOCount      = 7  // consecutive probe timeouts before a path is declared dead
+	ptoLossCount     = 2  // consecutive probe timeouts before in-flight packets count as lost, a single one may be a delayed ack
+	maxAckDelay      = 10 * time.Millisecond
+	pingInterval     = time.Second
+	minRTTWindow     = 15 * time.Second
+	probeRTTDuration = 200 * time.Millisecond // brief cwnd drain to sample unloaded minRTT without bufferbloat poisoning
+	bwWindowRounds   = 10                     // round trips the max bandwidth sample is kept for
+	startupGain      = 2.0                    // pacing and window gain while searching for the path's capacity
+	lossBackoff      = 0.15                   // per-round loss rate treated as congestion rather than random loss
+	minRoundLoss     = 4                      // lost packets a round needs before its loss rate counts
+	maxBurst         = 2                      // packets a path may send back to back after idle before pacing applies
 )
 
 // gainCycle is the pacing gain per round trip once the capacity is known: probe up, drain, cruise
@@ -36,6 +38,7 @@ type path struct {
 	srtt, rttvar, latest, minRTT time.Duration
 	minRTTAt                     time.Time
 	nextMinRTT                   time.Duration // lowest sample since minRTTAt, becomes minRTT once the window expires
+	probeRTTUntil                time.Time     // while in the future, cwnd drops to minCwnd to drain standing queues
 	hasRTT                       bool
 
 	inflight int
@@ -50,21 +53,21 @@ type path struct {
 	slowCwnd      int       // window during startup, grows with every acked byte
 	appLimited    int64     // delivered count until which samples are app-limited, 0 when not
 
-	roundStart  time.Time
-	roundAcked  int
-	roundLost   int
-	roundIdle   bool // the round carried app-limited samples
-	lostTotal   int  // packets declared lost over the path lifetime
-	cycleIdx    int
-	cycleAt     time.Time
-	pacerNext   time.Time // earliest time the next packet may leave
-	burst       int
-	nextSeq     uint64 // per-path send order
-	largestAck  uint64 // highest per-path sequence acknowledged
-	hasAck      bool
-	lastSend    time.Time
-	ptoCount    int
-	ptoDeadline time.Time
+	roundStart    time.Time
+	roundAcked    int
+	roundLost     int
+	roundIdle     bool // the round carried app-limited samples
+	lostTotal     int  // packets declared lost over the path lifetime
+	cycleIdx      int
+	cycleAt       time.Time
+	pacerNext     time.Time // earliest time the next packet may leave
+	reorderThresh uint64    // per-path out-of-order threshold before declaring loss
+	nextSeq       uint64    // per-path send order
+	largestAck    uint64    // highest per-path sequence acknowledged
+	hasAck        bool
+	lastSend      time.Time
+	ptoCount      int
+	ptoDeadline   time.Time
 
 	sent []*sentPacket // outstanding packets in send order
 }
@@ -92,6 +95,7 @@ func newPath(l *signal.Link) *path {
 		rttvar:        initialRTT / 2,
 		startup:       true,
 		slowCwnd:      initialCwnd,
+		reorderThresh: packetThreshold,
 		deliveredTime: now,
 		roundStart:    now,
 		cycleAt:       now,
@@ -106,8 +110,14 @@ func (p *path) onRTT(sample, ackDelay time.Duration, now time.Time) {
 	if p.nextMinRTT == 0 || sample < p.nextMinRTT {
 		p.nextMinRTT = sample
 	}
-	if !p.hasRTT || sample < p.minRTT || now.Sub(p.minRTTAt) > minRTTWindow {
-		p.minRTT, p.minRTTAt, p.nextMinRTT = p.nextMinRTT, now, 0
+	if !p.hasRTT || sample < p.minRTT {
+		p.minRTT, p.minRTTAt, p.nextMinRTT = sample, now, 0
+		p.probeRTTUntil = time.Time{}
+	} else if !p.probeRTTUntil.IsZero() && !now.Before(p.probeRTTUntil) {
+		p.endProbeRTT(now)
+	} else if p.probeRTTUntil.IsZero() && now.Sub(p.minRTTAt) > minRTTWindow {
+		p.probeRTTUntil = now.Add(probeRTTDuration)
+		p.nextMinRTT = 0
 	}
 	if sample-ackDelay >= p.minRTT {
 		sample -= ackDelay
@@ -123,6 +133,15 @@ func (p *path) onRTT(sample, ackDelay time.Duration, now time.Time) {
 	}
 	p.rttvar = (3*p.rttvar + d) / 4
 	p.srtt = (7*p.srtt + sample) / 8
+}
+
+// endProbeRTT finishes a probe-RTT drain and adopts the lowest RTT seen during it
+func (p *path) endProbeRTT(now time.Time) {
+	p.probeRTTUntil = time.Time{}
+	if p.nextMinRTT > 0 {
+		p.minRTT = p.nextMinRTT
+	}
+	p.minRTTAt, p.nextMinRTT = now, 0
 }
 
 // pto is the probe timeout for this path
@@ -141,10 +160,20 @@ func (p *path) baseRTT() time.Duration {
 
 // cwnd is the number of bytes allowed in flight
 func (p *path) cwnd() int {
-	if p.startup || p.bw == 0 {
-		return p.slowCwnd
+	if !p.probeRTTUntil.IsZero() {
+		return minCwnd
 	}
-	w := int(2 * p.bw * p.baseRTT().Seconds())
+	if p.startup || p.bw == 0 {
+		w := p.slowCwnd
+		if limit := p.link.Bandwidth(); limit > 0 && p.hasRTT {
+			capW := max(int(2*limit*(p.baseRTT()+p.rttvar).Seconds()), minCwnd)
+			w = min(w, capW)
+		}
+		return w
+	}
+	// Include one rttvar so high-jitter links do not starve, capped at 2x baseRTT to avoid chasing bufferbloat
+	rtt := min(p.baseRTT()+p.rttvar, p.baseRTT()*2)
+	w := int(2 * p.bw * rtt.Seconds())
 	return min(max(w, minCwnd), maxCwnd)
 }
 
@@ -190,14 +219,10 @@ func (p *path) onSent(now time.Time, size int, inflight bool) {
 	}
 
 	interval := time.Duration(float64(size) / p.rate() * float64(time.Second))
-	if p.pacerNext.Before(now) {
-		if p.burst < maxBurst {
-			p.burst++
-			return
-		}
-		p.pacerNext = now
+	floor := now.Add(-time.Duration(maxBurst-1) * interval)
+	if p.pacerNext.Before(floor) {
+		p.pacerNext = floor
 	}
-	p.burst = 0
 	p.pacerNext = p.pacerNext.Add(interval)
 }
 
@@ -213,6 +238,11 @@ func (p *path) onAcked(sp *sentPacket, now time.Time) {
 	}
 	if sp.appLimited {
 		p.roundIdle = true
+	}
+	if p.hasAck && sp.pathSeq < p.largestAck {
+		if gap := p.largestAck - sp.pathSeq; gap >= p.reorderThresh {
+			p.reorderThresh = min(gap+1, maxReorderThresh)
+		}
 	}
 	if p.startup {
 		p.slowCwnd = min(p.slowCwnd+sp.size, maxCwnd)
@@ -243,6 +273,19 @@ func (p *path) onLost(size int) {
 	p.lostTotal++
 }
 
+// onSpuriousLoss widens the reordering threshold when a packet declared lost arrives late
+func (p *path) onSpuriousLoss(pathSeq uint64) {
+	if p.roundLost > 0 {
+		p.roundLost--
+	}
+	if p.hasAck && pathSeq < p.largestAck {
+		gap := p.largestAck - pathSeq
+		if gap+1 > p.reorderThresh {
+			p.reorderThresh = min(gap+1, maxReorderThresh)
+		}
+	}
+}
+
 // endRound advances per-round state once a round trip has passed
 func (p *path) endRound(now time.Time) {
 	if now.Sub(p.roundStart) < p.srtt {
@@ -251,6 +294,11 @@ func (p *path) endRound(now time.Time) {
 	total := p.roundAcked + p.roundLost
 	if p.roundLost >= minRoundLoss && float64(p.roundLost)/float64(total) > lossBackoff {
 		p.bw *= 0.8
+		p.bwAt = now
+		p.startup = false
+	} else if p.hasRTT && !p.roundIdle && p.minRTT > 0 && p.srtt > p.minRTT*2+30*time.Millisecond {
+		// Standing queue on a shared bottleneck: ease off so the queue drains instead of bloating
+		p.bw *= 0.9
 		p.bwAt = now
 		p.startup = false
 	}

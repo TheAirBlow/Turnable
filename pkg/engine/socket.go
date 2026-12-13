@@ -20,7 +20,7 @@ import (
 const (
 	udpIdleTimeout = 60 * time.Second // inactivity after which a UDP connection is torn down
 	tcpNotSentMax  = 32 << 10         // unsent bytes the kernel queues per TCP socket, so backpressure reaches the app early
-	tcpReadBuffer  = 256 << 10        // receive buffer per TCP socket, so the app cannot push far ahead of the tunnel
+	tcpReadBuffer  = 128 << 10        // receive buffer per TCP socket, so the app cannot push far ahead of the tunnel
 )
 
 // AcceptedClient is a local client connection accepted from a tunnel
