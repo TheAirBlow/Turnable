@@ -101,3 +101,17 @@ func TestSignalingOrder(t *testing.T) {
 		t.Fatal("no order produced")
 	}
 }
+
+func TestValidateHostPort(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:5000", "[::1]:5000", "gateway.example.com:5000"} {
+		if err := validateHostPort("gateway", addr); err != nil {
+			t.Errorf("validateHostPort(%q) failed: %v", addr, err)
+		}
+	}
+
+	for _, addr := range []string{"", "gateway.example.com", ":5000", "   :5000", "bad host:5000", "gateway.example.com:70000"} {
+		if err := validateHostPort("gateway", addr); err == nil {
+			t.Errorf("validateHostPort(%q) succeeded, want error", addr)
+		}
+	}
+}

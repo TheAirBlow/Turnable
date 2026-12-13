@@ -370,14 +370,14 @@ func promptIntAtLeast(r *bufio.Reader, msg string, def, min int) int {
 	}
 }
 
-// promptIP asks msg until a valid IP address is given
-func promptIP(r *bufio.Reader, msg string) string {
+// promptHost asks msg until a non-empty IP address or hostname is given
+func promptHost(r *bufio.Reader, msg string) string {
 	for {
 		v := promptRequired(r, msg)
-		if net.ParseIP(v) != nil {
+		if !strings.ContainsAny(v, " \t\r\n") {
 			return v
 		}
-		fmt.Println("* invalid IP address, try again")
+		fmt.Println("* invalid IP or hostname, try again")
 	}
 }
 
@@ -507,7 +507,7 @@ func configureProvider(r *bufio.Reader, index int) (string, map[string]any, erro
 	for addRouteStr == "yes" {
 		fmt.Println()
 		routeID := promptRequired(r, "Route ID")
-		address := promptIP(r, "Destination IP address")
+		address := promptHost(r, "Destination IP or hostname")
 		port := promptPort(r, "Destination port", 51820)
 		socket := promptChoice(r, "Socket type", []string{"udp", "tcp"}, "udp")
 
@@ -646,7 +646,7 @@ func configureRelayServer(r *bufio.Reader, providerIDs []string, index int) (str
 	pubKey := base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes())
 
 	fmt.Println()
-	gateway := promptIP(r, "Server public IP (gateway)")
+	gateway := promptHost(r, "Server public IP or hostname (gateway)")
 	listenPort := promptPort(r, "Server UDP listen port", 56000)
 	listenAddr := net.JoinHostPort("0.0.0.0", strconv.Itoa(listenPort))
 

@@ -94,7 +94,7 @@ A server is reachable by a user when it is public or the user has an entry for i
 | `pub_key`     | string  | Yes      | Public key in ML-KEM-768 format.                                             |
 | `priv_key`    | string  | Yes      | Private key matching the public key, in ML-KEM-768 format.                   |
 | `listen_addr` | string  | Yes      | Listen address as IP:port, usually `0.0.0.0:port`.                           |
-| `gateway`     | string  | TURN     | Public IP clients connect to. Port defaults to `listen_addr`. Required for TURN platforms. |
+| `gateway`     | string  | TURN     | Public IP or hostname clients connect to. Port defaults to `listen_addr`. Required for TURN platforms. |
 | `provider`    | string  | Yes      | Provider ID to use for this server.                                          |
 | `cloak`       | string  | No       | Cloak for every peer connection. Must match the clients. See [Cloaks](../REFERENCE.md#cloaks). |
 | `grace`       | string  | No       | How long a session that lost every peer keeps its open TCP and UDP connections while it waits for the client to rejoin, as a duration such as `30s` or `5m`. Default `1m`. See [session recovery](../REFERENCE.md#session-recovery). |
@@ -147,7 +147,7 @@ Routes are keyed by their ID. Each one describes a destination that clients can 
 
 | Field        | Type    | Required | Description                                                                           |
 |--------------|---------|----------|---------------------------------------------------------------------------------------|
-| `target`     | string  | Yes      | Destination IP address and port (`IP:port`)                                           |
+| `target`     | string  | Yes      | Destination IP or hostname and port (`host:port`)                                     |
 | `socket`     | string  | Yes      | Socket type: `tcp` or `udp` (see [Socket Types](../REFERENCE.md))                     |
 | `port_hint`  | integer | No       | Local port suggested to clients for this route, written into generated configs        |
 | `name`       | string or object | No | Display name, see below                                                         |

@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/theairblow/turnable/pkg/common"
@@ -127,14 +128,14 @@ const (
 // Route represents a tunnel route
 type Route struct {
 	ID       string `json:"-"`                   // Unique ID of this route, the key in the provider
-	Target   string `json:"target"`              // IP address and port of the destination
+	Target   string `json:"target"`              // Host and port of the destination
 	Socket   string `json:"socket"`              // Socket protocol to use
 	PortHint int    `json:"port_hint,omitempty"` // Local port suggested to clients, 0 for none
 	Name     Name   `json:"name,omitzero"`       // Display name
 	Public   bool   `json:"public,omitempty"`    // Available to all users without being listed for them
 }
 
-// Address returns the IP address of the destination
+// Address returns the host of the destination
 func (r Route) Address() string {
 	host, _, _ := net.SplitHostPort(r.Target)
 	return host
@@ -158,11 +159,11 @@ func (r *Route) Validate() error {
 
 	host, port, err := net.SplitHostPort(r.Target)
 	if err != nil {
-		return fmt.Errorf("route %q has invalid target %q (expected IP:port)", r.ID, r.Target)
+		return fmt.Errorf("route %q has invalid target %q (expected host:port)", r.ID, r.Target)
 	}
 
-	if net.ParseIP(host) == nil {
-		return fmt.Errorf("route %q has invalid target address: %s", r.ID, host)
+	if host == "" || strings.ContainsAny(host, " \t\r\n") {
+		return fmt.Errorf("route %q has invalid target host: %q", r.ID, host)
 	}
 
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {

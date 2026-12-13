@@ -94,7 +94,7 @@ Service mode exposes the same two as `force_platform` and `retries` when startin
 | Field       | Type   | Required | Description                                                          |
 |-------------|--------|----------|----------------------------------------------------------------------|
 | `platforms` | object | Yes      | Platform entries by ID, in declaration order, see below              |
-| `gateway`   | string | Yes      | Server gateway address (IP:port)                                     |
+| `gateway`   | string | Yes      | Server gateway address (`host:port`, IP or hostname)                 |
 | `pub_key`   | string | TURN     | Server's public key in ML-KEM-768 format. Required in TURN mode. |
 | `cloak`     | string | No       | Cloak for every peer connection. See [Cloaks](../REFERENCE.md#cloaks). |
 | `fallback`  | object | No       | `retries` and `randomize_order`. See [Retrying and Switching Platforms](#retrying-and-switching-platforms). |

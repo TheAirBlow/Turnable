@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/theairblow/turnable/pkg/common"
 )
@@ -191,11 +192,15 @@ func ValidateRetries(n int) error {
 func validateHostPort(name, addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("invalid %s: %s (expected IP:port)", name, addr)
+		return fmt.Errorf("invalid %s: %s (expected host:port)", name, addr)
 	}
 
 	if common.IsNullOrWhiteSpace(host) || common.IsNullOrWhiteSpace(port) {
-		return fmt.Errorf("invalid %s: %s (IP or port is missing)", name, addr)
+		return fmt.Errorf("invalid %s: %s (host or port is missing)", name, addr)
+	}
+
+	if strings.ContainsAny(host, " \t\r\n") {
+		return fmt.Errorf("invalid %s: %s (invalid host)", name, addr)
 	}
 
 	if n, err := strconv.Atoi(port); err != nil || n < 0 || n > 65535 {
