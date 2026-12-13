@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -50,17 +51,24 @@ type ClientOptions struct {
 	Timeout   time.Duration // request timeout, defaults to 30 seconds
 }
 
+// pendingReply collects what the service sends back for one request
+type pendingReply struct {
+	resp     chan *pb.Response       // the response
+	progress func(*pb.ProbeProgress) // receives probe progress, may be nil
+}
+
 // Client communicates with a Turnable service server over a custom protocol
 type Client struct {
-	conn    net.Conn          // connection to the service
-	reqMu   sync.Mutex        // serializes requests
-	respCh  chan *pb.Response // responses to requests
-	eventCh chan Event        // pushed events
-	done    chan struct{}     // closed when the connection ends
-	timeout time.Duration     // request timeout
-	version string            // Turnable version the service announced when connecting
-	nextID  uint64            // last request ID handed out, guarded by reqMu
-	pending atomic.Uint64     // ID of the request awaiting a response
+	conn    net.Conn      // connection to the service
+	writeMu sync.Mutex    // serializes writes
+	eventCh chan Event    // pushed events
+	done    chan struct{} // closed when the connection ends
+	timeout time.Duration // request timeout
+	version string        // Turnable version the service announced when connecting
+	nextID  atomic.Uint64 // last request ID handed out
+
+	pendingMu sync.Mutex               // guards pending
+	pending   map[uint64]*pendingReply // requests awaiting a response by ID
 
 	errMu    sync.Mutex // guards closeErr
 	closeErr error      // reason the service ended the connection
@@ -106,7 +114,7 @@ func NewClient(network, addr string, opts ClientOptions) (*Client, error) {
 		timeout: timeout,
 		version: serverVersion,
 		conn:    wrapped,
-		respCh:  make(chan *pb.Response, 1),
+		pending: make(map[uint64]*pendingReply),
 		eventCh: make(chan Event, 256),
 		done:    make(chan struct{}),
 	}
@@ -197,11 +205,23 @@ func (c *Client) readLoop() {
 			return
 		default:
 			// A reply to a request that already timed out is dropped
-			if id := c.pending.Load(); id != 0 && resp.RequestId == id {
-				select {
-				case c.respCh <- &resp:
-				default:
+			c.pendingMu.Lock()
+			p := c.pending[resp.RequestId]
+			c.pendingMu.Unlock()
+			if p == nil {
+				continue
+			}
+
+			if progress := resp.GetProbeProgress(); progress != nil {
+				if p.progress != nil {
+					p.progress(progress)
 				}
+				continue
+			}
+
+			select {
+			case p.resp <- &resp:
+			default:
 			}
 		}
 	}
@@ -226,33 +246,60 @@ func (c *Client) closedError() error {
 
 // sendRequest sends a proto request and waits for the response carrying its ID
 func (c *Client) sendRequest(req *pb.Request) (*pb.Response, error) {
-	c.reqMu.Lock()
-	defer c.reqMu.Unlock()
+	return c.roundTrip(context.Background(), req, c.timeout, nil)
+}
 
-	c.nextID++
-	req.RequestId = c.nextID
-	c.pending.Store(req.RequestId)
-	defer c.pending.Store(0)
+// sendSlow is sendRequest for a request the service may work on for up to limit
+func (c *Client) sendSlow(req *pb.Request, limit time.Duration) (*pb.Response, error) {
+	return c.roundTrip(context.Background(), req, max(c.timeout, limit+c.timeout), nil)
+}
 
-	select {
-	case <-c.respCh:
-	default:
-	}
+// write sends one request frame
+func (c *Client) write(req *pb.Request) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return writeFramed(c.conn, req)
+}
 
-	if err := writeFramed(c.conn, req); err != nil {
+// roundTrip sends a request and waits for its response, canceling it on the service when ctx ends first.
+// Requests may be made concurrently.
+func (c *Client) roundTrip(ctx context.Context, req *pb.Request, timeout time.Duration, progress func(*pb.ProbeProgress)) (*pb.Response, error) {
+	req.RequestId = c.nextID.Add(1)
+	p := &pendingReply{resp: make(chan *pb.Response, 1), progress: progress}
+
+	c.pendingMu.Lock()
+	c.pending[req.RequestId] = p
+	c.pendingMu.Unlock()
+	defer func() {
+		c.pendingMu.Lock()
+		delete(c.pending, req.RequestId)
+		c.pendingMu.Unlock()
+	}()
+
+	if err := c.write(req); err != nil {
 		return nil, fmt.Errorf("write request: %w", err)
 	}
 
-	timer := time.NewTimer(c.timeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
-	select {
-	case resp := <-c.respCh:
-		return resp, nil
-	case <-c.done:
-		return nil, c.closedError()
-	case <-timer.C:
-		return nil, fmt.Errorf("request timed out after %s", c.timeout)
+	canceled := ctx.Done()
+	for {
+		select {
+		case resp := <-p.resp:
+			return resp, nil
+		case <-c.done:
+			return nil, c.closedError()
+		case <-timer.C:
+			return nil, fmt.Errorf("request timed out after %s", timeout)
+		case <-canceled:
+			// The service still answers, with whatever it had by then
+			canceled = nil
+			cancel := &pb.Request{RequestId: c.nextID.Add(1), Payload: &pb.Request_Cancel{Cancel: &pb.CancelRequest{TargetRequestId: req.RequestId}}}
+			if err := c.write(cancel); err != nil {
+				return nil, fmt.Errorf("cancel request: %w", err)
+			}
+		}
 	}
 }
 
@@ -286,66 +333,43 @@ func (c *Client) StartServer(config, instanceID, name, providerUUID, serverID st
 	return "", fmt.Errorf("unexpected response type")
 }
 
-// StartClient requests a new client instance in a group
-func (c *Client) StartClient(config string, listenAddrs []string, instanceID, name, serverID, platformID, groupID string, autostart, forcePlatform bool, retries *int) (string, error) {
-	var retriesPB *int32
-	if retries != nil {
-		n := int32(*retries)
-		retriesPB = &n
-	}
-
-	req := &pb.Request{
-		Payload: &pb.Request_StartClient{
-			StartClient: &pb.StartClientRequest{
-				Config:        config,
-				ListenAddrs:   listenAddrs,
-				InstanceId:    instanceID,
-				Name:          name,
-				Autostart:     autostart,
-				ServerId:      serverID,
-				PlatformId:    platformID,
-				ForcePlatform: forcePlatform,
-				Retries:       retriesPB,
-				GroupId:       groupID,
-			},
-		},
-	}
-
-	resp, err := c.sendRequest(req)
+// AddClient adds a client instance without connecting it and returns its ID
+func (c *Client) AddClient(req *pb.AddClientRequest) (string, error) {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_AddClient{AddClient: req}})
 	if err != nil {
 		return "", err
 	}
 
-	if sr := resp.GetStartClient(); sr != nil {
-		if sr.Error != "" {
-			return "", fmt.Errorf("start client: %s", sr.Error)
+	if r := resp.GetAddClient(); r != nil {
+		if r.Error != "" {
+			return "", fmt.Errorf("add client: %s", r.Error)
 		}
-		return sr.InstanceId, nil
+		return r.InstanceId, nil
 	}
 
 	return "", fmt.Errorf("unexpected response type")
 }
 
-// StartClientRequest requests a new client instance from a full request, which is how a subscription connection is picked
-func (c *Client) StartClientRequest(req *pb.StartClientRequest) (string, error) {
-	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_StartClient{StartClient: req}})
+// StartClient connects a client instance added earlier
+func (c *Client) StartClient(instanceID string) error {
+	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_StartClient{StartClient: &pb.StartClientRequest{InstanceId: instanceID}}})
 	if err != nil {
-		return "", err
+		return err
 	}
 
-	if sr := resp.GetStartClient(); sr != nil {
-		if sr.Error != "" {
-			return "", fmt.Errorf("start client: %s", sr.Error)
+	if r := resp.GetStartClient(); r != nil {
+		if r.Error != "" {
+			return fmt.Errorf("start client: %s", r.Error)
 		}
-		return sr.InstanceId, nil
+		return nil
 	}
 
-	return "", fmt.Errorf("unexpected response type")
+	return fmt.Errorf("unexpected response type")
 }
 
 // FetchSubscription downloads a subscription through the service, to show its connections before starting one
 func (c *Client) FetchSubscription(url string) (*pb.SubscriptionInfo, error) {
-	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_FetchSubscription{FetchSubscription: &pb.FetchSubscriptionRequest{Url: url}}})
+	resp, err := c.sendSlow(&pb.Request{Payload: &pb.Request_FetchSubscription{FetchSubscription: &pb.FetchSubscriptionRequest{Url: url}}}, subscriptionRequestTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +386,7 @@ func (c *Client) FetchSubscription(url string) (*pb.SubscriptionInfo, error) {
 
 // RefreshGroup refreshes a subscription group now and returns it with the outcome in its subscription error
 func (c *Client) RefreshGroup(groupID string) (*pb.GroupInfo, error) {
-	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_RefreshGroup{RefreshGroup: &pb.RefreshGroupRequest{GroupId: groupID}}})
+	resp, err := c.sendSlow(&pb.Request{Payload: &pb.Request_RefreshGroup{RefreshGroup: &pb.RefreshGroupRequest{GroupId: groupID}}}, subscriptionRequestTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +403,7 @@ func (c *Client) RefreshGroup(groupID string) (*pb.GroupInfo, error) {
 
 // CreateGroup creates a group, with a subscription URL in the request it becomes a subscription group
 func (c *Client) CreateGroup(req *pb.CreateGroupRequest) (*pb.GroupInfo, error) {
-	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_CreateGroup{CreateGroup: req}})
+	resp, err := c.sendSlow(&pb.Request{Payload: &pb.Request_CreateGroup{CreateGroup: req}}, subscriptionRequestTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +434,7 @@ func (c *Client) ListGroups() ([]*pb.GroupInfo, error) {
 
 // UpdateGroup renames a group or changes how its subscription is refreshed
 func (c *Client) UpdateGroup(req *pb.UpdateGroupRequest) error {
-	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_UpdateGroup{UpdateGroup: req}})
+	resp, err := c.sendSlow(&pb.Request{Payload: &pb.Request_UpdateGroup{UpdateGroup: req}}, subscriptionRequestTimeout)
 	if err != nil {
 		return err
 	}
@@ -495,7 +519,7 @@ func (c *Client) DeleteVkAccount(accountID string) error {
 
 // RefreshVkAccounts refreshes the listed VK accounts, every one when none is listed, and returns them with why each failed one did
 func (c *Client) RefreshVkAccounts(accountIDs []string) ([]*pb.VkAccountInfo, map[string]string, error) {
-	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_RefreshVkAccounts{RefreshVkAccounts: &pb.RefreshVkAccountsRequest{AccountIds: accountIDs}}})
+	resp, err := c.sendSlow(&pb.Request{Payload: &pb.Request_RefreshVkAccounts{RefreshVkAccounts: &pb.RefreshVkAccountsRequest{AccountIds: accountIDs}}}, refreshVKAccountsTimeout)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -594,9 +618,10 @@ func (c *Client) CacheDNS() error {
 	return fmt.Errorf("unexpected response type")
 }
 
-// Probe checks which services are reachable from the service, results are JSON lines
-func (c *Client) Probe(req *pb.ProbeRequest) (string, error) {
-	resp, err := c.sendRequest(&pb.Request{Payload: &pb.Request_Probe{Probe: req}})
+// Probe checks which services are reachable from the service, results are JSON lines.
+// progress, when set, is called from the read loop as URLs are checked. Ending ctx stops the probe and returns the partial results.
+func (c *Client) Probe(ctx context.Context, req *pb.ProbeRequest, progress func(*pb.ProbeProgress)) (string, error) {
+	resp, err := c.roundTrip(ctx, &pb.Request{Payload: &pb.Request_Probe{Probe: req}}, probeMaxTotal+c.timeout, progress)
 	if err != nil {
 		return "", err
 	}

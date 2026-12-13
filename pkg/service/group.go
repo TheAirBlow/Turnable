@@ -361,7 +361,11 @@ func platformPreviews(raw string) []*pb.PlatformPreview {
 	if err != nil {
 		return nil
 	}
+	return configPlatforms(cfg)
+}
 
+// configPlatforms lists the platforms a client config offers
+func configPlatforms(cfg *config.ClientConfig) []*pb.PlatformPreview {
 	var out []*pb.PlatformPreview
 	for _, serverID := range cfg.ServerIDs() {
 		platforms := cfg.Servers[serverID].Platforms
@@ -560,8 +564,7 @@ func (s *Server) updateGroup(ctx context.Context, req *pb.UpdateGroupRequest) er
 		g.mu.Unlock()
 	}
 
-	err = s.saveGroup(g)
-	s.emitGroupEvent(g, pb.GroupEventType_GROUP_EVENT_TYPE_UPDATED)
+	err = s.groupSaved(g)
 	if req.SubscriptionUrl != nil {
 		return errors.Join(err, s.refreshFrom(ctx, g, strings.TrimSpace(*req.SubscriptionUrl)))
 	}
@@ -586,10 +589,12 @@ func (s *Server) deleteGroup(id string, deleteInstances bool) error {
 		fallback = s.ensureDefaultGroup()
 	}
 
+	s.groupMu.Lock()
 	s.mu.Lock()
 	delete(s.groups, id)
 	s.mu.Unlock()
 	s.deletePersistedGroup(id)
+	s.groupMu.Unlock()
 
 	var errs []error
 	for _, inst := range members {
@@ -683,7 +688,7 @@ func (s *Server) refreshFrom(ctx context.Context, g *Group, newURL string) error
 			return err
 		}
 		src.fail(err)
-		s.groupSaved(g)
+		_ = s.groupSaved(g)
 		return err
 	}
 
@@ -692,7 +697,7 @@ func (s *Server) refreshFrom(ctx context.Context, g *Group, newURL string) error
 
 	var errs []error
 	for _, inst := range s.groupMembers(g.ID) {
-		if err := s.followSubscription(inst, sub); err != nil {
+		if err := s.followSubscription(g, inst.ID, sub); err != nil {
 			errs = append(errs, fmt.Errorf("instance %s: %w", inst.ID, err))
 		}
 	}
@@ -701,12 +706,20 @@ func (s *Server) refreshFrom(ctx context.Context, g *Group, newURL string) error
 	if err != nil {
 		src.fail(err)
 	}
-	s.groupSaved(g)
+	_ = s.groupSaved(g)
 	return err
 }
 
-// followSubscription moves an instance onto the current link of its connection
-func (s *Server) followSubscription(inst *Instance, sub *subscription.Subscription) error {
+// followSubscription moves a member of a group onto the current link of its connection
+func (s *Server) followSubscription(g *Group, id string, sub *subscription.Subscription) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	inst := s.currentInstance(id)
+	if inst == nil || inst.group() != g.ID {
+		return nil
+	}
+
 	link := inst.getLink()
 	if link == nil {
 		return nil
@@ -719,26 +732,19 @@ func (s *Server) followSubscription(inst *Instance, sub *subscription.Subscripti
 	}
 	changed, moved := link.follow(idx, opt)
 	if !changed {
-		if moved && s.persistDir != "" {
-			s.mu.RLock()
-			current := s.instances[inst.ID] == inst
-			s.mu.RUnlock()
-			if current {
-				if err := s.savePersisted(inst); err != nil {
-					s.log.Warn("persist: failed to save instance", "id", inst.ID, "error", err)
-				}
-			}
+		if moved {
+			s.instanceSaved(inst)
 		}
 		return nil
 	}
 
 	old := link.swapURL(opt.URL)
-	if err := s.applyConfig(inst, opt.URL); err != nil {
+	if err := s.applyConfigLocked(id, opt.URL); err != nil {
 		link.swapURL(old)
 		return fmt.Errorf("apply the new connection: %w", err)
 	}
 
-	s.log.Info("subscription connection changed, instance updated", "id", inst.ID)
+	s.log.Info("subscription connection changed, instance updated", "id", id)
 	return nil
 }
 
@@ -770,14 +776,8 @@ func (s *Server) followTarget(inst *Instance, req *pb.UpdateInstanceRequest) (su
 	return opt, idx, err
 }
 
-// applyConfig makes an instance run a new config, keeping a running client connected until it drops
-func (s *Server) applyConfig(inst *Instance, raw string) error {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	return s.applyConfigLocked(inst.ID, raw)
-}
-
-// applyConfigLocked is applyConfig for a caller that holds opMu, it acts on the instance registered under id
+// applyConfigLocked makes the instance registered under id run a new config, keeping a running client connected until it drops.
+// The caller holds opMu.
 func (s *Server) applyConfigLocked(id, raw string) error {
 	inst := s.currentInstance(id)
 	if inst == nil {
@@ -790,18 +790,62 @@ func (s *Server) applyConfigLocked(id, raw string) error {
 		s.instanceSaved(inst)
 		return nil
 	case inst.client != nil && inst.client.IsRunning():
-		target, next, err := buildClientTarget(raw, inst.serverID, inst.platformID, inst.forcePlatform, inst.retries, func(raw string) { s.clientConfigUpdated(inst, raw) })
-		if err != nil {
+		sp := inst.spec()
+		sp.config = raw
+		if applied, err := s.retargetLocked(inst, sp); applied || err != nil {
 			return err
 		}
-
-		inst.client.Retarget(target, next)
-		inst.setRawConfig(raw)
-		s.instanceSaved(inst)
-		return nil
 	}
 
 	return s.replaceLocked(id, nil, inst.attempt.Load(), func(sp *instanceSpec) { sp.config = raw }, false)
+}
+
+// retargetLocked applies new settings to a running client without restarting it, its tunnel using them from the next reconnect.
+// It reports false when the settings need a restart. The caller holds opMu.
+func (s *Server) retargetLocked(inst *Instance, sp instanceSpec) (bool, error) {
+	old := inst.spec()
+	replaced := sp.config != old.config || sp.serverID != old.serverID || sp.platformID != old.platformID ||
+		sp.forcePlatform != old.forcePlatform || !equalRetries(sp.retries, old.retries)
+
+	gen := inst.generation()
+	if replaced {
+		gen++
+	}
+	target, next, err := buildClientTarget(sp.config, sp.serverID, sp.platformID, sp.forcePlatform, sp.retries, func(raw string) { s.clientConfigUpdated(inst, gen, raw) })
+	if err != nil {
+		return false, err
+	}
+	if !inst.client.CanRetarget(target) {
+		return false, nil
+	}
+
+	if !slices.Equal(sp.listenAddrs, old.listenAddrs) {
+		if err := inst.client.Rebind(sp.listenAddrs); err != nil {
+			return false, fmt.Errorf("change listen addresses: %w", err)
+		}
+	}
+	if replaced {
+		inst.client.Retarget(target, next)
+	}
+	inst.apply(sp, replaced)
+
+	var persistErr error
+	if s.persistDir != "" {
+		persistErr = s.savePersisted(inst)
+	}
+	s.emitEvent(inst, pb.InstanceEventType_INSTANCE_EVENT_TYPE_UPDATED)
+	if persistErr != nil {
+		return true, fmt.Errorf("applied but failed to persist: %w", persistErr)
+	}
+	return true, nil
+}
+
+// equalRetries reports whether two retry overrides are the same
+func equalRetries(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // instanceSaved persists an instance after its group state changed and tells clients
@@ -821,10 +865,19 @@ func (s *Server) instanceSaved(inst *Instance) {
 	s.emitEvent(inst, pb.InstanceEventType_INSTANCE_EVENT_TYPE_UPDATED)
 }
 
-// groupSaved persists a group and tells clients it changed
-func (s *Server) groupSaved(g *Group) {
-	if err := s.saveGroup(g); err != nil {
+// groupSaved persists a group and tells clients it changed, a deleted group is left alone
+func (s *Server) groupSaved(g *Group) error {
+	s.groupMu.Lock()
+	defer s.groupMu.Unlock()
+
+	if cur, err := s.getGroup(g.ID); err != nil || cur != g {
+		return nil
+	}
+
+	err := s.saveGroup(g)
+	if err != nil {
 		s.log.Warn("persist: failed to save group", "group", g.ID, "error", err)
 	}
 	s.emitGroupEvent(g, pb.GroupEventType_GROUP_EVENT_TYPE_UPDATED)
+	return err
 }

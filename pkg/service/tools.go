@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -116,8 +117,8 @@ func calculateMTU(req *pb.CalculateMtuRequest) (*pb.CalculateMtuResponse, error)
 	return resp, nil
 }
 
-// probeServices checks which services listed in the request are reachable
-func probeServices(ctx context.Context, req *pb.ProbeRequest) (string, error) {
+// probeServices checks which services listed in the request are reachable, reporting progress as URLs are checked
+func probeServices(ctx context.Context, req *pb.ProbeRequest, progress func(*pb.ProbeProgress)) (string, error) {
 	services, err := probe.Parse(strings.NewReader(req.Services))
 	if err != nil {
 		return "", fmt.Errorf("parse services: %w", err)
@@ -152,6 +153,12 @@ func probeServices(ctx context.Context, req *pb.ProbeRequest) (string, error) {
 	defer cancel()
 
 	prober := probe.New(time.Duration(timeout)*time.Second, parallel)
+	progress(&pb.ProbeProgress{Total: int32(urls)})
+	var checked atomic.Int32
+	prober.Progress = func(done, total int) {
+		checked.Store(int32(done))
+		progress(&pb.ProbeProgress{Done: int32(done), Total: int32(total)})
+	}
 	if !req.Force {
 		if err := prober.DetectWhitelists(ctx); err != nil {
 			return "", err
@@ -164,7 +171,9 @@ func probeServices(ctx context.Context, req *pb.ProbeRequest) (string, error) {
 	prober.Run(ctx, services, parallel, func(r probe.ServiceResult) {
 		mu.Lock()
 		defer mu.Unlock()
+		start := out.Len()
 		_ = enc.Encode(r)
+		progress(&pb.ProbeProgress{Done: checked.Load(), Total: int32(urls), Result: strings.TrimSuffix(out.String()[start:], "\n")})
 	})
 
 	if err := ctx.Err(); err != nil {

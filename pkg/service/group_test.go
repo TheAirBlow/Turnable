@@ -88,7 +88,7 @@ func TestSubscriptionGroup(t *testing.T) {
 	}
 
 	// A client needs a group and a subscription URL is not a client config
-	if _, err := s.startClient(&pb.StartClientRequest{Config: oneA}, nil); err == nil {
+	if _, err := s.addClient(&pb.AddClientRequest{Config: oneA}, nil, true); err == nil {
 		t.Fatal("a client without a group was accepted")
 	}
 	created, err := s.createGroup(context.Background(), "", srv.URL, nil, nil)
@@ -96,11 +96,11 @@ func TestSubscriptionGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	gid := created.ID
-	if _, err := s.startClient(&pb.StartClientRequest{Config: srv.URL, GroupId: gid}, nil); err == nil {
+	if _, err := s.addClient(&pb.AddClientRequest{Config: srv.URL, GroupId: gid}, nil, true); err == nil {
 		t.Fatal("a subscription URL was accepted as a client config")
 	}
 
-	id1, err := s.startClient(&pb.StartClientRequest{GroupId: gid, Name: "first"}, nil)
+	id1, err := s.addClient(&pb.AddClientRequest{GroupId: gid, Name: "first"}, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,17 +117,17 @@ func TestSubscriptionGroup(t *testing.T) {
 	}
 
 	// Another connection joins the same group without a config of its own
-	id2, err := s.startClient(&pb.StartClientRequest{GroupId: gid, SubscriptionOption: 1, Name: "second"}, nil)
+	id2, err := s.addClient(&pb.AddClientRequest{GroupId: gid, SubscriptionOption: 1, Name: "second"}, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.instance(id2).rawConfig() != two {
 		t.Fatal("second member does not run connection 1")
 	}
-	if _, err := s.startClient(&pb.StartClientRequest{GroupId: gid, Config: oneA}, nil); err == nil {
+	if _, err := s.addClient(&pb.AddClientRequest{GroupId: gid, Config: oneA}, nil, true); err == nil {
 		t.Fatal("a config was accepted for a subscription group")
 	}
-	if _, err := s.startClient(&pb.StartClientRequest{GroupId: gid, SubscriptionOption: 7}, nil); err == nil {
+	if _, err := s.addClient(&pb.AddClientRequest{GroupId: gid, SubscriptionOption: 7}, nil, true); err == nil {
 		t.Fatal("an option out of range was accepted")
 	}
 
@@ -221,14 +221,14 @@ func TestPlainGroup(t *testing.T) {
 		t.Fatal("refresh settings were accepted on a plain group")
 	}
 
-	id, err := s.startClient(&pb.StartClientRequest{Config: cfg, GroupId: g.ID}, nil)
+	id, err := s.addClient(&pb.AddClientRequest{Config: cfg, GroupId: g.ID}, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(s.groupProto(g).InstanceIds, []string{id}) {
 		t.Fatal("instance did not join the group")
 	}
-	if _, err := s.startClient(&pb.StartClientRequest{GroupId: g.ID}, nil); err == nil {
+	if _, err := s.addClient(&pb.AddClientRequest{GroupId: g.ID}, nil, true); err == nil {
 		t.Fatal("an empty config was accepted")
 	}
 
@@ -272,7 +272,7 @@ func TestUpdateStoppedInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := s.startClient(&pb.StartClientRequest{Config: oldCfg, GroupId: g.ID}, nil)
+	id, err := s.addClient(&pb.AddClientRequest{Config: oldCfg, GroupId: g.ID}, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

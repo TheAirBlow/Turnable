@@ -224,6 +224,11 @@ type Choice struct {
 	EntryID  string // Platform entry ID
 }
 
+// qualified returns the server/entry form a platform spec uses to name one server's entry
+func (c Choice) qualified() string {
+	return c.ServerID + "/" + c.EntryID
+}
+
 // Entry returns the platform entry a choice refers to
 func (c ClientConfig) Entry(choice Choice) PlatformEntry {
 	entry, _ := c.Servers[choice.ServerID].Platforms.Get(choice.EntryID)
@@ -353,7 +358,8 @@ func (c ClientConfig) choicesByPriority(serverFilter string) []Choice {
 }
 
 // PlatformSpec orders platforms to try from a comma-separated list.
-// @ stands for the rest by priority, !id drops a platform everywhere, and listed IDs missing from the config are skipped.
+// An ID is a platform entry ID on any server, or server/entry for one server only.
+// @ stands for the rest by priority, !id drops a platform, and listed IDs missing from the config are skipped.
 // A spec with no platform to try, like "!id" alone, behaves as if "@" came first.
 func (c ClientConfig) PlatformSpec(serverID, spec string) ([]Choice, error) {
 	byEntry := map[string][]Choice{}
@@ -362,6 +368,7 @@ func (c ClientConfig) PlatformSpec(serverID, spec string) ([]Choice, error) {
 			continue
 		}
 		byEntry[ch.EntryID] = append(byEntry[ch.EntryID], ch)
+		byEntry[ch.qualified()] = append(byEntry[ch.qualified()], ch)
 	}
 	if len(byEntry) == 0 {
 		return nil, fmt.Errorf("no server matches %q", serverID)
@@ -389,7 +396,7 @@ func (c ClientConfig) PlatformSpec(serverID, spec string) ([]Choice, error) {
 	seen := map[Choice]bool{}
 	var order []Choice
 	add := func(ch Choice) {
-		if !excluded[ch.EntryID] && !seen[ch] {
+		if !excluded[ch.EntryID] && !excluded[ch.qualified()] && !seen[ch] {
 			seen[ch] = true
 			order = append(order, ch)
 		}
@@ -409,7 +416,7 @@ func (c ClientConfig) PlatformSpec(serverID, spec string) ([]Choice, error) {
 		}
 		expanded = true
 		for _, ch := range c.choicesByPriority(serverID) {
-			if !listed[ch.EntryID] {
+			if !listed[ch.EntryID] && !listed[ch.qualified()] {
 				add(ch)
 			}
 		}

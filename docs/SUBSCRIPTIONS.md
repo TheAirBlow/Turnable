@@ -25,25 +25,26 @@ The subscription is fetched once at start, so restart the client to pick up chan
 ### Service mode
 Every client instance belongs to a group, a named set of client instances. A group is either a plain group or a subscription group. Members of a subscription group each run one of the subscription's connections, and the group holds the metadata and the refresh settings, so the subscription is fetched once for all of them. Clients without a group in an older state file move to a plain group with the ID `default` when the service starts.
 
-Create a group first, then start clients into it:
+Create a group first, then add clients to it and start them:
 
 ```
 create-group "My plan" https://panel.example/sub/<token> --refresh=15
-start-client - 127.0.0.1:8001 my-id "My VPN" true --group=<group id> --option=1
-start-client <config|@file> 127.0.0.1:8002 other-id "Other" true --group=<plain group id>
+add-client - 127.0.0.1:8001 my-id "My VPN" true --group=<group id> --option=1
+add-client <config|@file> 127.0.0.1:8002 other-id "Other" true --group=<plain group id>
+start-client my-id
 ```
 
-- `create-group` with a URL creates a subscription group with no members, without one a plain group. A subscription URL is never a client config, `start-client` rejects it.
+- `create-group` with a URL creates a subscription group with no members, without one a plain group. A subscription URL is never a client config, `add-client` rejects it.
 - Members of a subscription group are started with an empty config (`-` in the CLI), and `--option` picks their connection. A group can have several members, also on the same connection.
 - Members of a plain group bring a config of their own. `update-instance <id> group=<id>` moves an instance to another plain group, an instance can never be without one. Only subscription groups hand out configs, so an instance cannot be moved into one.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `--option=<n or name>` | `0` | Index of the connection to run, as listed by `fetch-subscription`, or its name. `StartClientRequest.subscription_option_name` takes precedence over `subscription_option` |
+| `--option=<n or name>` | `0` | Index of the connection to run, as listed by `fetch-subscription`, or its name. `AddClientRequest.subscription_option_name` takes precedence over `subscription_option` |
 | `--refresh=<minutes>` | `30` | Time between refreshes, from 1 minute to 7 days (`create-group`) |
 | `--no-refresh` | off | Never refresh on a timer, `refresh-group` still works (`create-group`) |
 
-In the protocol, `StartClientRequest.group_id` is required and `subscription_option` picks the connection. `CreateGroupRequest` carries `subscription_url`, `subscription_refresh_minutes` and `subscription_auto_refresh`. `UpdateGroupRequest` changes the name, the refresh settings and the `subscription_url`. A new URL is fetched first and the group keeps the old one if that fails, then every member is moved onto its connection in the new subscription the same way a refresh does it.
+In the protocol, `AddClientRequest.group_id` is required and `subscription_option` picks the connection. `CreateGroupRequest` carries `subscription_url`, `subscription_refresh_minutes` and `subscription_auto_refresh`. `UpdateGroupRequest` changes the name, the refresh settings and the `subscription_url`. A new URL is fetched first and the group keeps the old one if that fails, then every member is moved onto its connection in the new subscription the same way a refresh does it.
 
 Every refresh does this:
 - It fetches the subscription once for the whole group and stores the metadata, so traffic, expiry and announcements stay current.

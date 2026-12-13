@@ -89,6 +89,7 @@ func (D *Handler) Connect(target *config.ClientTarget) (<-chan connection.Connec
 	ctx, cancel := context.WithCancel(context.Background())
 	c.mu.Lock()
 	c.target, c.ctx, c.cancel = target, ctx, cancel
+	c.retargeted = false
 	c.events = connection.NewEventStream()
 	c.mu.Unlock()
 
@@ -111,10 +112,12 @@ func (D *Handler) connectSession() error {
 	c.setup.Lock()
 	defer c.setup.Unlock()
 
-	c.mu.RLock()
-	old, target, parent := c.session, c.target, c.ctx
-	c.mu.RUnlock()
-	if old != nil && old.resumable() {
+	c.mu.Lock()
+	old, target, parent, retargeted := c.session, c.target, c.ctx, c.retargeted
+	c.retargeted = false
+	c.mu.Unlock()
+	// A retargeted client starts over, the old session belongs to the replaced config
+	if old != nil && !retargeted && old.resumable() {
 		err := D.resume(parent, old, target)
 		if !errors.Is(err, signal.ErrUnknownSession) {
 			return err

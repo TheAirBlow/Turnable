@@ -43,6 +43,29 @@ message InstanceInfo {
   string error = 7; // why the last start failed, empty while it works
   string active_server_id = 8; // clients only: server of the platform the tunnel is on or connecting through
   string active_platform_id = 9; // clients only: platform entry the tunnel is on or connecting through
+  ClientDetails client = 10; // clients only: settings and what the config offers
+}
+
+// ClientRouteInfo is one tunnel route of a client config
+message ClientRouteInfo {
+  string id = 1;
+  string name = 2; // display name, empty when the route has none
+  string socket = 3; // "tcp" or "udp"
+  int32 port_hint = 4; // local port the config suggests, 0 for none
+  string listen_addr = 5; // address a running client listens on, empty while stopped
+}
+
+// ClientDetails is everything about a client instance but its raw config, which GetInstance returns
+message ClientDetails {
+  string config_name = 1; // display name the config carries
+  repeated string listen_addrs = 2; // as given when the client was added or updated
+  string server_id = 3; // server to connect to, empty for any
+  string platform_id = 4; // platform spec, empty for "@"
+  bool force_platform = 5;
+  optional int32 retries = 6; // override of every platform's fallback.retries, unset for none
+  int32 subscription_option = 7; // index of the connection it follows when its group is a subscription
+  repeated PlatformPreview platforms = 8; // platforms the config offers
+  repeated ClientRouteInfo routes = 9;
 }
 
 // InstanceEvent is broadcast message about a change to a managed instance's state or config
@@ -51,6 +74,8 @@ message InstanceEvent {
   string name = 2;
   InstanceType instance_type = 3;
   InstanceEventType event_type = 4;
+  InstanceInfo info = 5; // the instance as it is after the change
+  bool removed = 6; // STOPPED events only: the instance is gone, not just stopped
 }
 
 // LogAttr is a single structured log attribute key/value pair
@@ -104,8 +129,8 @@ message StartServerResponse {
   string error = 2;
 }
 
-// StartClientRequest starts a new Turnable client instance
-message StartClientRequest {
+// AddClientRequest adds a Turnable client instance without connecting it, see StartClientRequest
+message AddClientRequest {
   string config = 1;
   repeated string listen_addrs = 2;
   string instance_id = 3;
@@ -123,7 +148,20 @@ message StartClientRequest {
   string subscription_option_name = 15; // group_id is a subscription group: name of the connection to use, takes precedence over subscription_option
 }
 
-// StartClientResponse carries the new client instance ID or an error
+// AddClientResponse carries the new client instance ID or an error
+message AddClientResponse {
+  string instance_id = 1;
+  string error = 2;
+}
+
+// StartClientRequest connects a client instance that was added earlier.
+// A client that is already connected or connecting is left alone.
+message StartClientRequest {
+  reserved 1, 2, 4 to 15;
+  string instance_id = 3;
+}
+
+// StartClientResponse carries the started client instance ID or an error
 message StartClientResponse {
   string instance_id = 1;
   string error = 2;
@@ -153,8 +191,10 @@ message RestartInstanceResponse {
 }
 
 // UpdateInstanceRequest changes an instance, unset fields are left alone.
-// A changed config, listen address list or platform setting restarts the instance.
-// A changed subscription_option keeps a connected client up until it drops.
+// Clients are changed in place: a connected one stays connected and uses a new config, server or platform setting from
+// its next reconnect, a client that is not connected applies it at once, and listen addresses are reopened right away.
+// Only a different set of routes or connection type restarts a client. RestartInstance applies a change immediately.
+// A changed config, server_id or provider_uuid restarts a server.
 message UpdateInstanceRequest {
   string instance_id = 1;
   optional string name = 2;
@@ -167,7 +207,7 @@ message UpdateInstanceRequest {
   optional int32 retries = 9; // clients only: overrides every platform's fallback.retries
   bool reset_retries = 10; // clients only: drops the retries override, retries is ignored when set
   optional int32 subscription_option = 11; // clients of a subscription group only: connection to follow
-  optional string server_id = 12; // clients: server to connect to, servers: server ID in user access rules. Restarts the instance
+  optional string server_id = 12; // clients: server to connect to, servers: server ID in user access rules
   optional string provider_uuid = 13; // servers only: provider to run on, restarts the instance
   optional string subscription_option_name = 14; // clients of a subscription group only: name of the connection to follow, takes precedence over subscription_option
 }
@@ -205,6 +245,9 @@ message ValidateClientConfigRequest {
 message ValidateClientConfigResponse {
   bool valid = 1;
   string error = 2;
+  string config_name = 3; // set when valid, like the fields below
+  repeated PlatformPreview platforms = 4;
+  repeated ClientRouteInfo routes = 5;
 }
 
 // ConvertClientConfigRequest converts a client config between JSON and URL form
@@ -455,7 +498,9 @@ message ServerTotals {
   int32 users = 5; // users with a live tunnel
 }
 
-// GetStatsRequest requests the stats of a server instance.
+// GetStatsRequest requests the stats of a server or client instance.
+// A client instance answers with totals only: up, down and channels count what local applications moved through its
+// tunnel since it was last built, and collect is not available.
 // With collect set, the response also carries what each user moved since the previous collect and the counters start over.
 // A client that sets ack_token (0 when it has none yet) gets the usage back until it confirms receipt with the
 // collect_token of the batch it processed, so a lost response never loses usage. Without it, collected batches are not repeated.
@@ -841,6 +886,24 @@ message ProbeRequest {
   bool force = 4; // skip the whitelist check
 }
 
+// ProbeProgress is pushed while a probe runs, with the request_id of the probe
+message ProbeProgress {
+  int32 done = 1; // URLs checked so far
+  int32 total = 2; // URLs to check
+  string result = 3; // JSON line of a service that just finished, empty otherwise
+}
+
+// CancelRequest stops a request still running on the same connection.
+// Probes, subscription fetches, group creation and refreshes and VK account requests can be canceled.
+message CancelRequest {
+  uint64 target_request_id = 1;
+}
+
+// CancelResponse reports whether there was a running request to cancel
+message CancelResponse {
+  bool canceled = 1;
+}
+
 // ProbeResponse carries one JSON object per service
 message ProbeResponse {
   string results = 1; // JSON lines in the order services finished
@@ -853,7 +916,8 @@ message ErrorResponse {
 }
 
 // Request is a client-to-service message.
-// The service copies request_id into the response so late replies can be told apart.
+// The service copies request_id into the response. Changes are applied in the order they arrive, while reads and slow
+// requests run alongside them, so responses can come back in any order. Give every request its own request_id.
 message Request {
   uint64 request_id = 100;
   oneof payload {
@@ -901,6 +965,8 @@ message Request {
     CalculateMtuRequest calculate_mtu = 48;
     CacheDnsRequest cache_dns = 49;
     ProbeRequest probe = 50;
+    AddClientRequest add_client = 51;
+    CancelRequest cancel = 52;
   }
 }
 
@@ -958,5 +1024,8 @@ message Response {
     CalculateMtuResponse calculate_mtu = 54;
     CacheDnsResponse cache_dns = 55;
     ProbeResponse probe = 56;
+    AddClientResponse add_client = 57;
+    ProbeProgress probe_progress = 58;
+    CancelResponse cancel = 59;
   }
 }

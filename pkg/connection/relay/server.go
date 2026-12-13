@@ -296,4 +296,6 @@ type clientState struct {
 	cancel    context.CancelFunc
 	reconnect atomic.Bool
 	setup     sync.Mutex // serializes session setup
+
+	retargeted bool // the target was replaced, so the next reconnect starts a new session
 }

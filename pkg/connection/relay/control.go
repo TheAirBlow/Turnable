@@ -119,7 +119,13 @@ func (D *Handler) syncConfig(ctx context.Context, cs *clientSession, target *con
 			D.logger().Warn("failed to parse config update", "error", err)
 			continue
 		}
-		D.applyUpdate(update)
+		if target, err = D.applyUpdate(target, update); err != nil {
+			D.logger().Warn("failed to apply config update from server", "error", err)
+			return
+		}
+		if target == nil {
+			return
+		}
 	}
 }
 
@@ -128,24 +134,32 @@ func (D *Handler) Retarget(target *config.ClientTarget) {
 	c := &D.client
 	c.mu.Lock()
 	c.target = target
+	c.retargeted = true
 	c.mu.Unlock()
 }
 
-// applyUpdate swaps in the target refreshed by an update from the server
-func (D *Handler) applyUpdate(update config.ClientUpdate) {
+// applyUpdate swaps in the target refreshed by an update from the server.
+// It returns nil once the session's target was replaced by Retarget, whose config the server's update is not about.
+func (D *Handler) applyUpdate(target *config.ClientTarget, update config.ClientUpdate) (*config.ClientTarget, error) {
 	c := &D.client
 	c.mu.RLock()
-	target := c.target
+	stale := c.target != target
 	c.mu.RUnlock()
+	if stale {
+		return nil, nil
+	}
 
 	next, err := target.Updated(update)
 	if err != nil {
-		D.logger().Warn("failed to apply config update from server", "error", err)
-		return
+		return nil, err
 	}
 
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.target != target {
+		return nil, nil
+	}
 	c.target = next
-	c.mu.Unlock()
 	D.logger().Info("client config updated by server")
+	return next, nil
 }

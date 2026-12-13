@@ -20,7 +20,7 @@ import (
 type Instance struct {
 	ID            string                 // Unique instance ID
 	ProviderUUID  string                 // UUID of the provider this instance uses, servers only
-	metaMu        sync.RWMutex           // Guards name, autostart and config
+	metaMu        sync.RWMutex           // Guards the settings below, which a client changes while it runs
 	name          string                 // Display name
 	autostart     bool                   // Auto-start on service boot, also retries failed starts
 	config        string                 // Raw config JSON, guarded by metaMu
@@ -39,7 +39,8 @@ type Instance struct {
 	stopped       bool                   // Whether Stop was called
 	unsubscribe   func()                 // Stops the session event feed, servers only
 	attempt       atomic.Int32           // Failed starts in a row, drives the retry backoff
-	lastErr       string                 // Why the last start failed, empty while it works, guarded by metaMu
+	lastErr       string                 // Why it last failed or lost its connection, empty while it works, guarded by metaMu
+	cfgGen        uint64                 // Counts config replacements, so updates for a replaced config are dropped, guarded by metaMu
 	settled       chan struct{}          // Closed once the first start attempt has finished
 	settleOnce    sync.Once              // Closes settled
 
@@ -114,14 +115,14 @@ func (i *Instance) clearLink() {
 	i.link = nil
 }
 
-// failure returns why the last start failed
+// failure returns why the instance last failed or lost its connection
 func (i *Instance) failure() string {
 	i.metaMu.RLock()
 	defer i.metaMu.RUnlock()
 	return i.lastErr
 }
 
-// setFailure records why the last start failed, empty clears it
+// setFailure records why the instance failed or lost its connection, empty clears it
 func (i *Instance) setFailure(msg string) {
 	i.metaMu.Lock()
 	defer i.metaMu.Unlock()
@@ -147,22 +148,54 @@ func (i *Instance) setRawConfig(raw string) {
 	i.config = raw
 }
 
-// spec returns the parameters this instance was built from
+// generation returns how many times the client config was replaced
+func (i *Instance) generation() uint64 {
+	i.metaMu.RLock()
+	defer i.metaMu.RUnlock()
+	return i.cfgGen
+}
+
+// setServerConfig stores a config the server updated, unless it was replaced since generation gen
+func (i *Instance) setServerConfig(gen uint64, raw string) bool {
+	i.metaMu.Lock()
+	defer i.metaMu.Unlock()
+	if i.cfgGen != gen {
+		return false
+	}
+	i.config = raw
+	return true
+}
+
+// apply stores the settings of sp, replaced marking a new connection config
+func (i *Instance) apply(sp instanceSpec, replaced bool) {
+	i.metaMu.Lock()
+	defer i.metaMu.Unlock()
+	i.name, i.autostart, i.groupID, i.link = sp.name, sp.autostart, sp.groupID, sp.link
+	i.listenAddrs, i.serverID, i.platformID = sp.listenAddrs, sp.serverID, sp.platformID
+	i.forcePlatform, i.retries = sp.forcePlatform, sp.retries
+	if replaced {
+		i.config = sp.config
+		i.cfgGen++
+	}
+}
+
+// spec returns the parameters of this instance
 func (i *Instance) spec() instanceSpec {
-	name, autostart := i.meta()
+	i.metaMu.RLock()
+	defer i.metaMu.RUnlock()
 	return instanceSpec{
 		id:            i.ID,
-		name:          name,
-		config:        i.rawConfig(),
-		autostart:     autostart,
+		name:          i.name,
+		config:        i.config,
+		autostart:     i.autostart,
 		providerUUID:  i.ProviderUUID,
 		listenAddrs:   i.listenAddrs,
 		serverID:      i.serverID,
 		platformID:    i.platformID,
 		forcePlatform: i.forcePlatform,
 		retries:       i.retries,
-		groupID:       i.group(),
-		link:          i.getLink(),
+		groupID:       i.groupID,
+		link:          i.link,
 		server:        i.server != nil,
 	}
 }
@@ -287,24 +320,57 @@ func (i *Instance) Stop() error {
 
 // Info returns a protobuf description of this instance
 func (i *Instance) Info() *pb.InstanceInfo {
-	name, autostart := i.meta()
+	sp := i.spec()
 	info := &pb.InstanceInfo{
 		Id:        i.ID,
-		Name:      name,
+		Name:      sp.name,
 		Status:    pb.InstanceStatus(i.status.Load()),
-		Autostart: autostart,
+		Autostart: sp.autostart,
 		Type:      i.Type(),
-		GroupId:   i.group(),
+		GroupId:   sp.groupID,
 		Error:     i.failure(),
 	}
 
-	if i.client != nil {
-		if t := i.client.Target(); t != nil {
-			info.ActiveServerId, info.ActivePlatformId = t.ServerID, t.EntryID
+	if i.client == nil {
+		return info
+	}
+
+	if t := i.client.ActiveTarget(); t != nil {
+		info.ActiveServerId, info.ActivePlatformId = t.ServerID, t.EntryID
+	}
+
+	info.Client = &pb.ClientDetails{
+		ListenAddrs:        sp.listenAddrs,
+		ServerId:           sp.serverID,
+		PlatformId:         sp.platformID,
+		ForcePlatform:      sp.forcePlatform,
+		Retries:            retriesInt32(sp.retries),
+		SubscriptionOption: int32(sp.link.index()),
+	}
+	if cfg, err := config.ParseClientConfig([]byte(sp.config)); err == nil {
+		info.Client.ConfigName = cfg.Name
+		info.Client.Platforms = configPlatforms(cfg)
+		info.Client.Routes = configRoutes(cfg)
+		for _, socket := range i.client.Sockets() {
+			for _, r := range info.Client.Routes {
+				if r.Id == socket.RouteID {
+					r.ListenAddr = socket.Addr
+				}
+			}
 		}
 	}
 
 	return info
+}
+
+// configRoutes lists the tunnel routes a client config offers
+func configRoutes(cfg *config.ClientConfig) []*pb.ClientRouteInfo {
+	var out []*pb.ClientRouteInfo
+	for _, id := range cfg.RouteIDs() {
+		r := cfg.Routes[id]
+		out = append(out, &pb.ClientRouteInfo{Id: id, Name: r.Name, Socket: r.Socket, PortHint: int32(r.PortHint)})
+	}
+	return out
 }
 
 // SetStatus sets the instance status atomically
@@ -397,7 +463,7 @@ func handleValidateClientConfig(req *pb.ValidateClientConfigRequest) *pb.Validat
 		return &pb.ValidateClientConfigResponse{Error: err.Error()}
 	}
 
-	return &pb.ValidateClientConfigResponse{Valid: true}
+	return &pb.ValidateClientConfigResponse{Valid: true, ConfigName: cfg.Name, Platforms: configPlatforms(cfg), Routes: configRoutes(cfg)}
 }
 
 // handleConvertClientConfig converts a client config between JSON and URL form

@@ -495,7 +495,8 @@ func serviceClientMain(opts *serviceClientOptions) error {
 		readline.PcItem("list"),
 		readline.PcItem("get", readline.PcItemDynamic(instanceIDs)),
 		readline.PcItem("start-server"),
-		readline.PcItem("start-client"),
+		readline.PcItem("add-client"),
+		readline.PcItem("start-client", readline.PcItemDynamic(instanceIDs)),
 		readline.PcItem("stop", readline.PcItemDynamic(instanceIDs, readline.PcItem("keep"))),
 		readline.PcItem("delete-instance", readline.PcItemDynamic(instanceIDs)),
 		readline.PcItem("restart", readline.PcItemDynamic(instanceIDs)),
@@ -823,7 +824,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 
 			fmt.Println("Started server instance:", id)
 			refreshIDs()
-		case "start-client":
+		case "add-client":
 			c := getClient()
 			if c == nil {
 				fmt.Println("Not currently connected to a server")
@@ -849,7 +850,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			if len(parts) < 3 {
-				fmt.Println("usage: start-client <config_json_or_url|@file> <listen_addr> [instance_id] [name] [autostart] [--server=<id>] [--platform=<id1,!id2,@,...>] [--force-platform] [--retries=<n>] [--option=<n|name>] --group=<id>")
+				fmt.Println("usage: add-client <config_json_or_url|@file> <listen_addr> [instance_id] [name] [autostart] [--server=<id>] [--platform=<id1,!id2,@,...>] [--force-platform] [--retries=<n>] [--option=<n|name>] --group=<id>")
 				continue
 			}
 
@@ -881,7 +882,7 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				}
 			}
 
-			req := &pb.StartClientRequest{
+			req := &pb.AddClientRequest{
 				Config:        configStr,
 				ListenAddrs:   splitAddrs(parts[2]),
 				InstanceId:    instanceID,
@@ -904,14 +905,32 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				}
 			}
 
-			id, err := c.StartClientRequest(req)
+			id, err := c.AddClient(req)
 			if err != nil {
+				fmt.Println("Failed to add client:", err)
+				continue
+			}
+
+			fmt.Println("Added client instance:", id)
+			refreshIDs()
+		case "start-client":
+			c := getClient()
+			if c == nil {
+				fmt.Println("Not currently connected to a server")
+				continue
+			}
+
+			if len(parts) != 2 {
+				fmt.Println("usage: start-client <id>")
+				continue
+			}
+
+			if err := c.StartClient(parts[1]); err != nil {
 				fmt.Println("Failed to start client:", err)
 				continue
 			}
 
-			fmt.Println("Started client instance:", id)
-			refreshIDs()
+			fmt.Println("Started client instance:", parts[1])
 		case "stop", "delete-instance":
 			c := getClient()
 			if c == nil {
@@ -1286,7 +1305,15 @@ func serviceClientMain(opts *serviceClientOptions) error {
 				continue
 			}
 
-			results, err := c.Probe(&pb.ProbeRequest{Services: text, Force: force})
+			// Ctrl+C stops the probe and keeps what it found
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			results, err := c.Probe(ctx, &pb.ProbeRequest{Services: text, Force: force}, func(p *pb.ProbeProgress) {
+				if p.Result == "" {
+					fmt.Fprintf(os.Stderr, "\rchecked %d/%d", p.Done, p.Total)
+				}
+			})
+			stop()
+			fmt.Fprintln(os.Stderr)
 			fmt.Print(results)
 			if err != nil {
 				fmt.Println("Probe failed:", err)
@@ -1743,6 +1770,12 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			}
 
 			t := stats.Totals
+			if slices.ContainsFunc(cachedInstances, func(i *pb.InstanceInfo) bool {
+				return i.Id == parts[1] && i.Type == pb.InstanceType_INSTANCE_TYPE_CLIENT
+			}) {
+				fmt.Printf("Instance %s: %d connections, up %d B, down %d B\n", parts[1], t.Channels, t.Usage.Up, t.Usage.Down)
+				continue
+			}
 			fmt.Printf("Instance %s: %d users online, %d sessions, %d tunnels, up %d B, down %d B\n",
 				parts[1], t.Users, t.Sessions, t.Channels, t.Usage.Up, t.Usage.Down)
 			for _, u := range stats.Users {
@@ -1834,7 +1867,8 @@ func serviceClientMain(opts *serviceClientOptions) error {
 			fmt.Println("  list                                                       list all managed instances")
 			fmt.Println("  get <id>                                                   get full details + config for an instance")
 			fmt.Println("  start-server <config|@file> <provider_uuid> [id] [name] [autostart] [--server=<id>]   start a server instance")
-			fmt.Println("  start-client <config|@file> <listen_addr> [id] [name] [autostart] [--server=<id>] [--platform=<id1,!id2,@,...>] [--force-platform] [--retries=<n>] [--option=<n|name>] --group=<id>   start a client instance in a group, leave the config as - in a subscription group and pick its connection with --option")
+			fmt.Println("  add-client <config|@file> <listen_addr> [id] [name] [autostart] [--server=<id>] [--platform=<id1,!id2,@,...>] [--force-platform] [--retries=<n>] [--option=<n|name>] --group=<id>   add a client instance to a group without connecting it, leave the config as - in a subscription group and pick its connection with --option")
+			fmt.Println("  start-client <id>   connect a client instance")
 			fmt.Println("  stop <id> [keep]                                           stop and remove an instance, keep leaves it stopped")
 			fmt.Println("  delete-instance <id>                                       stop and remove an instance with its saved state")
 			fmt.Println("  restart <id>                                               restart an instance, also revives stopped and failed ones")

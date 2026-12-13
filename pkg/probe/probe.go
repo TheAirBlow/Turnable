@@ -105,6 +105,8 @@ type Prober struct {
 	resolver *net.Resolver // IPv4 resolver
 	timeout  time.Duration // Per-request and per-lookup timeout
 	sem      chan struct{} // Limits requests in flight
+
+	Progress func(done, total int) // Called after every URL Run checks, never concurrently
 }
 
 // New creates a prober with the given timeout and request concurrency
@@ -380,6 +382,7 @@ func (p *Prober) Run(ctx context.Context, services []Service, workers int, done 
 	workers = max(min(workers, total), 1)
 
 	var mu sync.Mutex
+	checked := 0
 	tasks := make(chan task)
 
 	var wg sync.WaitGroup
@@ -398,6 +401,10 @@ func (p *Prober) Run(ctx context.Context, services []Service, workers int, done 
 				st.results[t.url] = res
 				st.remaining--
 				finished := st.remaining == 0
+				checked++
+				if p.Progress != nil {
+					p.Progress(checked, total)
+				}
 				mu.Unlock()
 
 				if finished {

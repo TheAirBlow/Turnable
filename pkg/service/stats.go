@@ -27,8 +27,26 @@ func (s *Server) serverInstance(id string) (*Instance, error) {
 	return inst, nil
 }
 
-// getStats returns stats of a server instance, resetting the usage counters if asked to
+// clientStats returns the traffic of a client instance
+func clientStats(inst *Instance, req *pb.GetStatsRequest) *pb.GetStatsResponse {
+	if req.Collect {
+		return &pb.GetStatsResponse{Error: "collect is only available for server instances"}
+	}
+
+	st := inst.client.Stats()
+	totals := &pb.ServerTotals{Usage: usageToProto(st.Usage), Channels: int32(st.Channels)}
+	if !st.Started.IsZero() {
+		totals.Started = st.Started.Unix()
+	}
+	return &pb.GetStatsResponse{Totals: totals}
+}
+
+// getStats returns stats of an instance, resetting the usage counters if asked to
 func (s *Server) getStats(req *pb.GetStatsRequest) *pb.GetStatsResponse {
+	if inst := s.currentInstance(req.InstanceId); inst != nil && inst.client != nil {
+		return clientStats(inst, req)
+	}
+
 	inst, err := s.serverInstance(req.InstanceId)
 	if err != nil {
 		return &pb.GetStatsResponse{Error: err.Error()}
@@ -197,7 +215,7 @@ func isReadOnlyRequest(req *pb.Request) bool {
 		*pb.Request_ValidateClientConfig, *pb.Request_ConvertClientConfig, *pb.Request_CalculateMtu, *pb.Request_GetProvider,
 		*pb.Request_ListProviders, *pb.Request_ValidateProviderConfig, *pb.Request_ListProviderRoutes,
 		*pb.Request_ListProviderUsers, *pb.Request_ListSessions, *pb.Request_ListFlags,
-		*pb.Request_ListVkAccounts, *pb.Request_ListGroups, *pb.Request_GetVersion:
+		*pb.Request_ListVkAccounts, *pb.Request_ListGroups, *pb.Request_GetVersion, *pb.Request_Cancel:
 		return true
 	case *pb.Request_GetStats:
 		return !p.GetStats.Collect

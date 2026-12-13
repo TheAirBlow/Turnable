@@ -36,6 +36,9 @@ func TestPlatformSpec(t *testing.T) {
 	}{
 		{"", []string{"a", "b", "c"}},
 		{"c,@", []string{"c", "a", "b"}},
+		{"main/b,@", []string{"b", "a", "c"}},
+		{"!main/a", []string{"b", "c"}},
+		{"!other/a", []string{"a", "b", "c"}},
 		{"!a", []string{"b", "c"}},
 		{"@,!b", []string{"a", "c"}},
 		{"gone,b", []string{"b"}},
