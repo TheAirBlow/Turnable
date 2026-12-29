@@ -8,11 +8,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +35,7 @@ var loopbackOutage struct {
 	mu    sync.Mutex
 	down  bool
 	peers []peer.Peer
+	quota int // peers the next session may dial before being rejected, 0 for unlimited
 }
 
 // setLoopbackDown makes the loopback platform refuse new sessions and peers, and closes the peers it handed out
@@ -67,14 +70,23 @@ func (loopbackPlatform) Open(_ context.Context, req platform.OpenRequest) (platf
 	if loopbackOutage.down {
 		return nil, errLoopbackDown
 	}
-	return loopbackSession{gateway: req.Gateway, cloak: req.Cloak}, nil
+	s := loopbackSession{gateway: req.Gateway, cloak: req.Cloak, quota: int32(loopbackOutage.quota), dials: new(atomic.Int32)}
+	loopbackOutage.quota = 0
+	return s, nil
 }
 
 // loopbackSession dials plain UDP peers to the gateway
-type loopbackSession struct{ gateway, cloak string }
+type loopbackSession struct {
+	gateway, cloak string
+	quota          int32         // peers the session may dial, 0 for unlimited
+	dials          *atomic.Int32 // peers dialed so far
+}
 
 // Dial opens a cloaked UDP peer to the gateway
 func (s loopbackSession) Dial(ctx context.Context) (peer.Peer, error) {
+	if s.quota > 0 && s.dials.Add(1) > s.quota {
+		return nil, fmt.Errorf("%w: allocation quota reached", turn.ErrRejected)
+	}
 	p, err := turn.DialDirect(s.gateway, peer.Limits{})
 	if err != nil {
 		return nil, err
@@ -723,4 +735,72 @@ func TestSessionResume(t *testing.T) {
 	waitConnected()
 
 	echo("after the outage")
+}
+
+// TestRejectedCredentials checks that a client renews rejected credentials and reaches its peer count
+func TestRejectedCredentials(t *testing.T) {
+	tcpEcho, _ := echoServers(t)
+	dk, err := mlkem.GenerateKey768()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes())
+
+	userUUID := "6f1c2a8e-3b7d-4c9a-9e21-5d4f8b0a7c13"
+	provider := &staticProvider{
+		user:   providers.User{UUID: userUUID},
+		routes: map[string]providers.Route{"tcp": {ID: "tcp", Target: tcpEcho, Socket: "tcp", Public: true}},
+	}
+	entry := config.PlatformEntry{Platform: "test.loopback", Public: true, Sections: config.Sections{"turn": json.RawMessage(`{"peers":3}`)}}
+	platforms := config.NewPlatformMap()
+	platforms.Set("lo", entry)
+
+	serverCfg := &config.ServerConfig{
+		Provider:   "static",
+		Public:     true,
+		Platforms:  platforms,
+		PubKey:     pub,
+		PrivKey:    base64.StdEncoding.EncodeToString(dk.Bytes()),
+		ListenAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t, "udp"))),
+		Gateway:    "127.0.0.1",
+	}
+	server := NewTurnableServer("srv", serverCfg, provider)
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Stop() })
+
+	setLoopbackDown(true)
+	setLoopbackDown(false)
+	loopbackOutage.mu.Lock()
+	loopbackOutage.quota = 1
+	loopbackOutage.mu.Unlock()
+
+	client := NewTurnableClient(&config.ClientTarget{
+		Type:     config.TypeRelay,
+		ServerID: "srv",
+		EntryID:  "lo",
+		Server:   config.ClientServer{Platforms: platforms, PubKey: pub, Gateway: serverCfg.GatewayAddr()},
+		Entry:    entry,
+		UserUUID: userUUID,
+		Routes:   []config.TargetRoute{{ID: "tcp", ClientRoute: config.ClientRoute{Socket: "tcp"}}},
+	})
+	if err := client.Start([]string{net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t, "tcp")))}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Stop() })
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		loopbackOutage.mu.Lock()
+		peers := len(loopbackOutage.peers)
+		loopbackOutage.mu.Unlock()
+		if peers >= 3 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("got %d peers, want 3", peers)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

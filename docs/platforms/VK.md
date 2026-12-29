@@ -57,7 +57,59 @@ Accounts live on each client, so a platform entry never names one. The module st
 
 | Field     | Type   | Required | Description                                                                                                  |
 |-----------|--------|----------|----------------------------------------------------------------------------------------------------------------|
-| `type`    | string | Yes      | `turn` tunnels through the call's TURN servers and needs a server `gateway`. `sfu` is reserved and fails. |
+| `type`    | string | Yes      | `turn` tunnels through the call's TURN servers and needs a server `gateway`. `sfu` tunnels through the call's SFU, see [SFU mode](#sfu-mode). |
+
+The other fields belong to [SFU mode](#sfu-mode).
+
+## SFU mode
+In `sfu` mode peers ride on the call's SFU as a fake screencast, so no TURN server and no server `gateway` are involved. Every datagram goes out as one VP8 frame of the participant's screen, and the SFU forwards it to the others in the call. A 4 byte tag in front of each datagram pairs a client with the server, so several clients can share a call.
+
+```mermaid
+sequenceDiagram
+    participant TC as Turnable Client
+    participant BC as Buffer call
+    participant TS as Turnable Server
+    participant RC as Real call
+
+    TC->>BC: Join the buffer call
+    TC->>TS: Secure handshake and authorization
+    TC->>TS: Platform handshake, number of calls wanted
+    TS->>RC: Start the calls and join them
+    TS-->>TC: Join links
+    TC->>BC: Leave
+    TC->>RC: Join, the server is already waiting
+    Note over TC,RC: Handshake and tunnel run on the real call
+```
+
+The server keeps a long-lived buffer call. A client joins it only to ask for calls, then leaves. If the client cannot join the buffer call or its handshake fails, it relays the same request through another entry of the same server, see [signaling-only platforms](../REFERENCE.md#signaling-only-platforms). Either way the server answers with join links, and it has joined those calls before the client does.
+
+The client keeps one peer per call, so `turn.peers` is also the number of calls it joins. Every peer in a call shares the screencast of one participant, so more peers in one call add no throughput.
+
+| Field              | Side   | Description                                                                 |
+|--------------------|--------|-----------------------------------------------------------------------------|
+| `buffer`           | both   | Join link of the buffer call. The server joins it, clients are given it by generated configs. When empty, the server starts a new buffer call and logs its link. |
+| `clients_per_call` | server | Peers a call holds before the server starts another one. Default `1`.       |
+| `max_calls`        | server | Calls one client may be given. Default `1`.                                 |
+| `members`          | server | Server participants waiting in every call. Peers are spread over them. Default `1`. |
+| `bandwidth`        | both   | Outbound rate limit of a call in KiB/s. `0` means unlimited.                |
+
+```json
+"vk-sfu": {
+  "platform": "vk",
+  "vk": {
+    "type": "sfu",
+    "buffer": "<join link>",
+    "clients_per_call": 8,
+    "max_calls": 2,
+    "bandwidth": 512
+  },
+  "turn": { "peers": 2 }
+}
+```
+
+> [!CAUTION]
+> SFU mode is new. The limits that decide how well it scales are not measured yet: how many calls one account may join at once, how much a call can carry, and whether one participant can start several screencasts. Expect to tune `clients_per_call`, `max_calls` and `bandwidth` by hand. The `srtp` and `mask` cloaks add nothing here, because the call is already encrypted, so use `none`.
+
 
 ## Runtime Flags
 See [Runtime Flags](../REFERENCE.md#runtime-flags) for how these are set, through `-f`/`--flag`, their environment variable, or live in service mode.

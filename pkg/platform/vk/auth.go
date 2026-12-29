@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/theairblow/turnable/pkg/common"
+	"github.com/theairblow/turnable/pkg/platform/okcalls"
 	"github.com/theairblow/turnable/pkg/platform/turn"
 	http "github.com/useflyent/fhttp"
 	"github.com/useflyent/fhttp/cookiejar"
@@ -58,7 +59,7 @@ type vkCallsSessionData struct {
 
 // vkStartedConversationInfo stores the conversation bootstrap payload returned by VK
 type vkStartedConversationInfo struct {
-	CallID     string   `json:"-"`        // Call ID used in the VK messages API
+	CallID     string   `json:"-"`        // Join link ID of the call
 	Endpoint   string   `json:"endpoint"` // Signaling endpoint
 	TurnServer struct { // TURN server credentials
 		Urls     []string `json:"urls"`     // TURN server URLs
@@ -73,9 +74,40 @@ var errDeadAccount = errors.New("account is unusable")
 // authorizeTimeout limits authorizing the call with a single account
 const authorizeTimeout = 3 * time.Minute
 
-// authorize tries the logged in accounts in order and stores the first successful call session on the handler.
-// An account that fails for good is marked bad and skipped from then on, any other failure just moves on to the next one.
+// authorize starts a call on the first logged in account that works and stores its bootstrap payload on the handler
 func (V *Handler) authorize(ctx context.Context) error {
+	return V.eachAccount(ctx, 0, func(ctx context.Context, acct Account) error {
+		sessionKey, err := V.callSession(ctx, acct)
+		if err != nil {
+			return err
+		}
+
+		info, err := V.startConversation(ctx, sessionKey)
+		if err != nil {
+			return fmt.Errorf("vk: start conversation: %w", classifyAccountError(err))
+		}
+
+		turnAddrs := normalizeTurnAddresses(info.TurnServer.Urls)
+		turnInfos := make([]turn.Info, len(turnAddrs))
+		for i, addr := range turnAddrs {
+			turnInfos[i] = turn.Info{
+				Address:  addr,
+				Username: info.TurnServer.Username,
+				Password: info.TurnServer.Password,
+			}
+		}
+
+		V.mu.Lock()
+		V.turnInfos = turnInfos
+		V.mu.Unlock()
+		V.logger().Info("vk account authorized", "account", acct.ID)
+		return nil
+	})
+}
+
+// eachAccount runs fn on the logged in accounts, starting from the given offset, until one succeeds.
+// An account that fails for good is marked bad and skipped from then on, any other failure just moves on to the next one.
+func (V *Handler) eachAccount(ctx context.Context, offset int, fn func(context.Context, Account) error) error {
 	V.ensureInit()
 
 	accounts, err := ListAccounts()
@@ -97,9 +129,10 @@ func (V *Handler) authorize(ctx context.Context) error {
 	}
 
 	var errs []error
-	for _, acct := range usable {
+	for i := range usable {
+		acct := usable[(offset+i)%len(usable)]
 		attemptCtx, cancel := context.WithTimeout(ctx, authorizeTimeout)
-		err := V.authorizeWith(attemptCtx, acct)
+		err := fn(attemptCtx, acct)
 		cancel()
 		if err == nil {
 			return nil
@@ -121,8 +154,8 @@ func (V *Handler) authorize(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// authorizeWith refreshes the account if needed, obtains the call tokens, and starts a new call
-func (V *Handler) authorizeWith(ctx context.Context, acct Account) error {
+// callSession refreshes the account if needed, logs it into the calls backend and returns the session key
+func (V *Handler) callSession(ctx context.Context, acct Account) (string, error) {
 	refresh := func() error {
 		if err := V.refreshAccount(ctx, &acct); err != nil {
 			return fmt.Errorf("vk: refresh account %s: %w", acct.ID, err)
@@ -136,7 +169,7 @@ func (V *Handler) authorizeWith(ctx context.Context, acct Account) error {
 	refreshed := acct.Stale(cookieRefreshInterval)
 	if refreshed {
 		if err := refresh(); err != nil {
-			return err
+			return "", err
 		}
 	}
 
@@ -144,49 +177,24 @@ func (V *Handler) authorizeWith(ctx context.Context, acct Account) error {
 	if errors.Is(err, errDeadAccount) && !refreshed {
 		// the cached remixsid may have lapsed while the "p" cookie is still good
 		if err = refresh(); err != nil {
-			return err
+			return "", err
 		}
 		accessToken, _, err = V.webToken(ctx, acct)
 	}
 	if err != nil {
-		return fmt.Errorf("vk: access token: %w", err)
+		return "", fmt.Errorf("vk: access token: %w", err)
 	}
 
 	callToken, err := V.callToken(ctx, accessToken)
 	if err != nil {
-		return fmt.Errorf("vk: call token: %w", classifyAccountError(err))
+		return "", fmt.Errorf("vk: call token: %w", classifyAccountError(err))
 	}
 
 	sessionKey, err := V.sessionLogin(ctx, callToken)
 	if err != nil {
-		return fmt.Errorf("vk: session login: %w", classifyAccountError(err))
+		return "", fmt.Errorf("vk: session login: %w", classifyAccountError(err))
 	}
-
-	info, err := V.startConversation(ctx, sessionKey)
-	if err != nil {
-		return fmt.Errorf("vk: start conversation: %w", classifyAccountError(err))
-	}
-
-	turnAddrs := normalizeTurnAddresses(info.TurnServer.Urls)
-	turnInfos := make([]turn.Info, len(turnAddrs))
-	for i, addr := range turnAddrs {
-		turnInfos[i] = turn.Info{
-			Address:  addr,
-			Username: info.TurnServer.Username,
-			Password: info.TurnServer.Password,
-		}
-	}
-
-	V.mu.Lock()
-	V.callID = info.CallID
-	V.messagesAccessToken = accessToken
-	V.sessionKey = sessionKey
-	V.endpoint = info.Endpoint
-	V.turnInfos = turnInfos
-	V.mu.Unlock()
-
-	V.logger().Info("vk account authorized", "account", acct.ID)
-	return nil
+	return sessionKey, nil
 }
 
 // classifyAccountError marks VK's "user authorization failed" API error as the account's own, permanent fault
@@ -365,7 +373,7 @@ func parseStartedConversation(raw map[string]any) (vkStartedConversationInfo, er
 
 	var out vkStartedConversationInfo
 	out.Endpoint = common.StringifyAny(payload["endpoint"])
-	out.CallID = joinLinkID(common.FirstNonEmpty(
+	out.CallID = okcalls.LinkID(common.FirstNonEmpty(
 		common.StringifyAny(payload["join_link"]),
 		common.StringifyAny(payload["joinLink"]),
 	))
@@ -385,15 +393,6 @@ func parseStartedConversation(raw map[string]any) (vkStartedConversationInfo, er
 	}
 
 	return out, nil
-}
-
-// joinLinkID extracts the call ID from a join link, or returns it unchanged when it is one already
-func joinLinkID(link string) string {
-	link = strings.TrimSuffix(strings.TrimSpace(link), "/")
-	if idx := strings.LastIndex(link, "join/"); idx >= 0 {
-		return link[idx+len("join/"):]
-	}
-	return link
 }
 
 // normalizeTurnAddresses trims and deduplicates TURN addresses from VK payloads

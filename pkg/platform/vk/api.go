@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"strconv"
 	"strings"
 
 	http "github.com/useflyent/fhttp"
@@ -12,65 +11,8 @@ import (
 	"github.com/theairblow/turnable/pkg/common"
 )
 
-// vkCallParticipantsResponse mirrors the VK call participants API response
-type vkCallParticipantsResponse struct {
-	Response struct { // Response body
-		Profiles []struct { // Registered user profiles
-			ID         int64  `json:"id"`          // User ID
-			FirstName  string `json:"first_name"`  // First name
-			LastName   string `json:"last_name"`   // Last name
-			ScreenName string `json:"screen_name"` // Screen name
-		} `json:"profiles"`
-		Anonyms []struct { // Anonymous participants
-			ID   int64  `json:"id"`   // Anonymous participant ID
-			Name string `json:"name"` // Display name
-		} `json:"anonyms"`
-	} `json:"response"`
-}
-
 // vkFormResponse stores a generic decoded form response from VK endpoints
 type vkFormResponse map[string]any
-
-// fetchParticipantNames resolves external participant IDs to display names
-func (V *Handler) fetchParticipantNames(ctx context.Context, callID, accessToken string, externalIDs map[string]struct{}) (map[string]string, error) {
-	ids := make([]string, 0, len(externalIDs))
-	for externalID := range externalIDs {
-		ids = append(ids, externalID)
-	}
-	if len(ids) == 0 {
-		return map[string]string{}, nil
-	}
-
-	form := common.NewValues(
-		"call_id", callID,
-		"participant_ids", strings.Join(ids, ","),
-		"fields", "photo_100,photo_200,sex,screen_name,first_name_gen,is_nft,animated_avatar,custom_names_for_calls",
-		"access_token", accessToken,
-	)
-
-	body, err := V.postVKFormRaw(ctx, http.MethodPost, vkAPIEndpoint+"/messages.getCallParticipants?v="+vkAPIVersion+"&client_id="+vkClientID, form, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	var decoded vkCallParticipantsResponse
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		return nil, err
-	}
-
-	result := make(map[string]string, len(ids))
-	for _, profile := range decoded.Response.Profiles {
-		name := strings.TrimSpace(profile.FirstName + " " + profile.LastName)
-		if name == "" {
-			name = profile.ScreenName
-		}
-		result[strconv.FormatInt(profile.ID, 10)] = name
-	}
-	for _, anonym := range decoded.Response.Anonyms {
-		result[strconv.FormatInt(anonym.ID, 10)] = anonym.Name
-	}
-	return result, nil
-}
 
 // postVKFormRaw sends a request with the profile headers and returns the raw body
 func (V *Handler) postVKFormRaw(ctx context.Context, method, endpoint string, form *common.Values, extraHeaders map[string]string) ([]byte, error) {

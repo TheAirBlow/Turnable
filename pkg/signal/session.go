@@ -322,6 +322,9 @@ func (s *Session) Request(ctx context.Context, l *Link, ns, id byte, body []byte
 	ch := make(chan reqResult, 1)
 	s.mu.Lock()
 	s.requests[reqID] = ch
+	if s.handlers[ns] == nil {
+		s.handlers[ns] = s.requestDispatcher(ns)
+	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()

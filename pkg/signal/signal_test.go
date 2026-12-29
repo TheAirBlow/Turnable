@@ -243,3 +243,31 @@ func TestResumeRejectsWrongSecret(t *testing.T) {
 		t.Fatalf("server has %d links, expected 1", len(server.Links()))
 	}
 }
+
+// TestRequestWithoutLocalHandler checks that a requester gets answers in a namespace it serves nothing in
+func TestRequestWithoutLocalHandler(t *testing.T) {
+	pub, priv := testKeys(t)
+	hub, err := NewHub(priv, func(s *Session, l *Link, body []byte) ([]byte, error) {
+		s.HandleRequest(NSExtSignal, 0x01, func(*Link, []byte) ([]byte, error) { return []byte("answer"), nil })
+		return nil, nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, s := peer.NewSimPair("p", peer.LinkProfile{}, peer.LinkProfile{}, 1)
+	go hub.Serve(s)
+	sess, _, err := Dial(ctx, c, pub, []byte("hi"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	got, err := sess.Request(ctx, sess.Links()[0], NSExtSignal, 0x01, []byte("question"))
+	if err != nil || string(got) != "answer" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

@@ -1,5 +1,5 @@
 # Turnable &nbsp;·&nbsp; [🇷🇺 RU](README_RU.md)
-Turnable is a VPN core that tunnels TCP/UDP traffic through [TURN](https://en.wikipedia.org/wiki/Traversal_Using_Relays_around_NAT) servers provided by platforms like VKontakte. Traffic is authenticated, multiplexed, and spread across multiple peer connections, with pluggable cloaks to mask and disguise it. An [SFU](https://bloggeek.me/webrtcglossary/sfu/) mode that would disguise traffic as a screencast is planned but not implemented yet. The entire codebase is modular and can be freely extended to add new features or support more platforms.
+Turnable is a VPN core that tunnels TCP/UDP traffic through [TURN](https://en.wikipedia.org/wiki/Traversal_Using_Relays_around_NAT) servers provided by platforms like VKontakte. Traffic is authenticated, multiplexed, and spread across multiple peer connections, with pluggable cloaks to mask and disguise it. An [SFU](https://bloggeek.me/webrtcglossary/sfu/) mode disguises traffic as a screencast. The entire codebase is modular and can be freely extended to add new features or support more platforms.
 
 > [!NOTE]
 > We recommend using [Frostbite](https://github.com/TheAirBlow/Frostbite) for managing the server.
@@ -76,36 +76,32 @@ sequenceDiagram
 </details>
 
 <details>
-<summary>SFU mode - not implemented yet</summary>
+<summary>SFU mode</summary>
 
-SFU mode would send the session through the platform's SFU, disguised as a screencast stream. The platform section accepts `"type": "sfu"`, but connecting fails until the mode is implemented. TURN mode is the only working option.
+SFU mode sends the session through the platform's SFU, disguised as a screencast. The client first reaches the server through a buffer call, which makes the server start the real calls and wait in them. Setup is in the [VK](docs/platforms/VK.md#sfu-mode) and [VK Teams](docs/platforms/VKTEAMS.md#sfu-mode) guides. The mode is new and its limits are not measured yet.
 
 ```mermaid
 sequenceDiagram
     participant App as Source
     participant TC as Turnable Client
-    participant SFU as SFU (VK)
-    participant TSM as Server - Main Peer
-    participant TSD as Server - Dedicated Peer
+    participant BC as Buffer call
+    participant TS as Turnable Server
+    participant RC as Real call
     participant Dest as Destination
 
-    TC->>SFU: Join call, locate server main peer SSRC by username
-    TC->>SFU: SDP response with main peer SSRC + start fake screencast
-    TSM-->>TC: ready ack
-
-    TC->>TSM: auth
-    TSM-->>TC: auth ack + dedicated peer SSRC
-
-    TC->>SFU: SDP response with dedicated peer SSRC
-    TSD->>SFU: SDP response with client peer SSRC
-    Note over TC,TSD: Dedicated tunnel established
+    TC->>BC: Join the buffer call
+    TC->>TS: Secure handshake, authorization, platform handshake
+    TS->>RC: Start calls, join them
+    TS-->>TC: Join links
+    TC->>RC: Join, server peers already waiting
+    Note over TC,TS: Tunnel established over the screencast
 
     loop Traffic
         App->>TC: TCP/UDP data
-        TC->>TSD: Relay
-        TSD->>Dest: Forwarded data
-        Dest-->>TSD: TCP/UDP data
-        TSD->>TC: Relay
+        TC->>TS: Relay
+        TS->>Dest: Forwarded data
+        Dest-->>TS: TCP/UDP data
+        TS->>TC: Relay
         TC-->>App: Forwarded data
     end
 ```
@@ -133,7 +129,6 @@ Check out the [ci.yml](https://github.com/TheAirBlow/Turnable/blob/main/.github/
 
 ## Missing features
 - Database user and route management
-- SFU connection type (fake screencast via SFU)
 
 ## Credits
 - [vk-turn-proxy](https://github.com/cacggghp/vk-turn-proxy) - original project, on which Turnable is partially based on.

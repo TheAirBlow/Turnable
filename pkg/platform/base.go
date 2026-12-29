@@ -38,7 +38,13 @@ type OpenRequest struct {
 	Gateway  string // Server gateway address, empty when the platform does not relay to one
 	Cloak    string // Cloak applied to every peer, none when empty
 	External []byte // Server's answer to an earlier ExternalSignalingError, nil on the first attempt
+	Peers    int    // Peers the client wants to keep joined
+	Relay    Relay  // Runs a platform handshake over a raw peer to the server, nil when the caller cannot
 }
+
+// Relay performs the secure handshake and authorization with the server over p, then carries request to
+// the server's side of the platform and returns its answer
+type Relay func(ctx context.Context, p peer.Peer, request []byte) ([]byte, error)
 
 // Handler represents a platform that hands out peer connections
 type Handler interface {
@@ -62,6 +68,18 @@ type MTUReporter interface {
 // ExternalSignalingServer is implemented by platforms whose server side answers relayed handshakes
 type ExternalSignalingServer interface {
 	HandleExternalSignaling(ctx context.Context, request []byte) ([]byte, error)
+}
+
+// Listener is the server side of a platform that receives peers through the platform itself
+type Listener interface {
+	ExternalSignalingServer
+	Accept() <-chan peer.Peer // Peers clients opened, not cloaked yet
+	Close() error             // Stops listening
+}
+
+// Server is implemented by platforms whose server side receives peers through the platform instead of a gateway
+type Server interface {
+	Serve(ctx context.Context) (Listener, error) // Starts listening, nil when the entry's mode needs no listener
 }
 
 // Handlers represents platform Handler registry

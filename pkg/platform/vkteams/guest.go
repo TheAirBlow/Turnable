@@ -22,12 +22,13 @@ import (
 )
 
 const (
-	apiEndpoint   = "https://u.myteam.vmailru.net/api/v149/" // VK Teams API endpoint
-	callsEndpoint = "https://calls.okcdn.ru/fb.do"           // VK calls backend endpoint
-	callsAppKey   = "CIAPPDKGDIHBABABA"                      // VK Teams calls application key
-	userAgent     = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-	maxBodySize   = 1 << 20 // largest accepted API response
-	guestFileMode = 0o600   // permission of vkteams.json, it holds a guest's token
+	apiEndpoint     = "https://u.myteam.vmailru.net/api/v149/" // VK Teams API endpoint
+	callsEndpoint   = "https://calls.okcdn.ru/fb.do"           // VK calls backend endpoint
+	callsAppKey     = "CIAPPDKGDIHBABABA"                      // VK Teams calls application key
+	userAgent       = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+	protocolVersion = 6       // calls protocol version of the VK Teams web client
+	maxBodySize     = 1 << 20 // largest accepted API response
+	guestFileMode   = 0o600   // permission of vkteams.json, it holds a guest's token
 )
 
 // guest is a VK Teams guest identity, reused so every call does not mint a new one
@@ -236,12 +237,26 @@ func newGuest(ctx context.Context) (*guest, error) {
 
 // guestCall authorizes as a guest, starts a call and returns its TURN servers
 func (H *Handler) guestCall(ctx context.Context) ([]turn.Info, error) {
+	var infos []turn.Info
+	err := H.withSession(ctx, func(callToken, sessionKey string) error {
+		r, err := startConversation(ctx, callToken, sessionKey)
+		if err != nil {
+			return err
+		}
+		infos, err = parseTURN(r)
+		return err
+	})
+	return infos, err
+}
+
+// withSession authorizes as a guest and runs fn with the call token and the calls session key
+func (H *Handler) withSession(ctx context.Context, fn func(callToken, sessionKey string) error) error {
 	g := loadGuest()
 	fresh := g == nil
 	if fresh {
 		var err error
 		if g, err = newGuest(ctx); err != nil {
-			return nil, err
+			return err
 		}
 		if err := saveGuest(g); err != nil {
 			H.logger().Warn("vkteams failed to persist guest", "error", err)
@@ -249,25 +264,28 @@ func (H *Handler) guestCall(ctx context.Context) ([]turn.Info, error) {
 		H.logger().Info("vkteams guest created")
 	}
 
-	infos, err := H.startCall(ctx, g)
+	callToken, sessionKey, err := login(ctx, g)
 	var failure *apiError
-	if err != nil && !fresh && errors.As(err, &failure) && failure.Stage != "call" {
+	if err != nil && !fresh && errors.As(err, &failure) {
 		// The saved guest was rejected, so replace it once
 		H.logger().Warn("vkteams saved guest rejected, creating a new one", "error", err)
 		_ = saveGuest(nil)
 		if g, err = newGuest(ctx); err != nil {
-			return nil, err
+			return err
 		}
 		if err := saveGuest(g); err != nil {
 			H.logger().Warn("vkteams failed to persist guest", "error", err)
 		}
-		infos, err = H.startCall(ctx, g)
+		callToken, sessionKey, err = login(ctx, g)
 	}
-	return infos, err
+	if err != nil {
+		return err
+	}
+	return fn(callToken, sessionKey)
 }
 
-// startCall opens a session for the guest and starts a call to get TURN credentials
-func (H *Handler) startCall(ctx context.Context, g *guest) ([]turn.Info, error) {
+// login opens a session for the guest and logs it into the calls backend
+func login(ctx context.Context, g *guest) (callToken, sessionKey string, err error) {
 	r, err := formPost(ctx, "session", apiEndpoint+"wim/aim/startSession", url.Values{
 		"ts":             {strconv.FormatInt(time.Now().Unix(), 10)},
 		"a":              {g.Token},
@@ -282,20 +300,20 @@ func (H *Handler) startCall(ctx context.Context, g *guest) ([]turn.Info, error) 
 		"events":         {"myInfo,presence,webrtcMsg"},
 	})
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
 	aim := str(object(object(r, "response"), "data"), "aimsid")
 	if aim == "" {
-		return nil, &apiError{"session", "bad response"}
+		return "", "", &apiError{"session", "bad response"}
 	}
 
 	r, err = jsonPost(ctx, "token", "rapi/okcalls/getAuthToken", map[string]any{"reqId": uuid.NewString(), "aimsid": aim}, aim)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	callToken := str(object(r, "results"), "token")
+	callToken = str(object(r, "results"), "token")
 	if callToken == "" {
-		return nil, &apiError{"token", "bad response"}
+		return "", "", &apiError{"token", "bad response"}
 	}
 
 	sessionData, err := json.Marshal(map[string]any{
@@ -306,7 +324,7 @@ func (H *Handler) startCall(ctx context.Context, g *guest) ([]turn.Info, error) 
 		"auth_token":     callToken,
 	})
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
 	r, err = formPost(ctx, "login", callsEndpoint, url.Values{
 		"method":          {"auth.anonymLogin"},
@@ -315,14 +333,18 @@ func (H *Handler) startCall(ctx context.Context, g *guest) ([]turn.Info, error) 
 		"session_data":    {string(sessionData)},
 	})
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	sessionKey := str(r, "session_key")
+	sessionKey = str(r, "session_key")
 	if sessionKey == "" {
-		return nil, &apiError{"login", "bad response"}
+		return "", "", &apiError{"login", "bad response"}
 	}
+	return callToken, sessionKey, nil
+}
 
-	r, err = formPost(ctx, "call", callsEndpoint, url.Values{
+// startConversation starts a call with a join link
+func startConversation(ctx context.Context, callToken, sessionKey string) (map[string]json.RawMessage, error) {
+	return formPost(ctx, "call", callsEndpoint, url.Values{
 		"method":          {"vchat.startConversation"},
 		"application_key": {callsAppKey},
 		"format":          {"JSON"},
@@ -330,13 +352,9 @@ func (H *Handler) startCall(ctx context.Context, g *guest) ([]turn.Info, error) 
 		"anonymToken":     {callToken},
 		"conversationId":  {uuid.NewString()},
 		"isVideo":         {"false"},
-		"protocolVersion": {"6"},
+		"protocolVersion": {strconv.Itoa(protocolVersion)},
 		"createJoinLink":  {"true"},
 	})
-	if err != nil {
-		return nil, err
-	}
-	return parseTURN(r)
 }
 
 // parseTURN extracts the TURN servers from a startConversation response

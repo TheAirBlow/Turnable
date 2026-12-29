@@ -2,62 +2,39 @@
 package vk
 
 import (
-	"context"
 	"log/slog"
 	"net/url"
-	"sort"
-	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/theairblow/turnable/pkg/platform"
+	"github.com/theairblow/turnable/pkg/common"
 	"github.com/theairblow/turnable/pkg/platform/turn"
 	http "github.com/useflyent/fhttp"
-
-	"github.com/gorilla/websocket"
-
-	"github.com/theairblow/turnable/pkg/common"
 )
 
 const (
-	vkAPIEndpoint     = "https://api.vk.ru/method"     // VK API endpoint
-	vkLoginEndpoint   = "https://login.vk.ru"          // VK login endpoint
-	vkCallsEndpoint   = "https://calls.okcdn.ru/fb.do" // VK calls backend endpoint
-	vkClientID        = "6287487"                      // VK OAuth client ID
-	vkAPIVersion      = "5.291"                        // VK API version used by this client
-	vkCallsAppKey     = "CGMMEJLGDIHBABABA"            // VK calls application key
-	vkCallsClientVer  = "1.1"                          // VK calls client version
-	vkVideoTrackSlots = 36                             // Maximum video track slots reported to VK
+	vkAPIEndpoint    = "https://api.vk.ru/method"     // VK API endpoint
+	vkLoginEndpoint  = "https://login.vk.ru"          // VK login endpoint
+	vkCallsEndpoint  = "https://calls.okcdn.ru/fb.do" // VK calls backend endpoint
+	vkClientID       = "6287487"                      // VK OAuth client ID
+	vkAPIVersion     = "5.291"                        // VK API version used by this client
+	vkCallsAppKey    = "CGMMEJLGDIHBABABA"            // VK calls application key
+	vkCallsClientVer = "1.1"                          // VK calls client version
 )
 
-// Handler manages VK authorization, signaling, and peer state
+// Handler manages VK authorization and hands out peers
 type Handler struct {
-	once   sync.Once    // guards one-time setup
-	mu     sync.RWMutex // protects all data fields except conn/seq/readerCancel
-	connMu sync.Mutex   // protects conn, seq, readerCancel
+	once sync.Once    // guards one-time setup
+	mu   sync.RWMutex // protects the data fields
 
 	log        *slog.Logger          // logger, the default one when unset
 	httpClient *http.Client          // HTTP client with the browser profile
 	profile    common.BrowserProfile // browser fingerprint to imitate
 
-	section             Section     // configured vk section
-	callID              string      // call ID
-	messagesAccessToken string      // token for the messages API
-	sessionKey          string      // OK API session key
-	endpoint            string      // signaling websocket endpoint
-	turnInfos           []turn.Info // TURN servers handed out for the call
-
-	conn         *websocket.Conn    // signaling websocket
-	seq          int                // next signaling sequence number
-	readerCancel context.CancelFunc // stops the signaling reader
-
-	participantsByID  map[int64]*vkParticipant // call participants by ID
-	participantByPeer map[string]int64         // participant IDs by peer ID
-	remoteMedia       platform.RemoteMediaInfo // remote media description
-	videoTrackSlots   int                      // video track slots in use
-
-	subscribers    map[int]chan platform.Event // event subscribers by ID
-	nextSubscriber int                         // next subscriber ID
+	section   Section      // configured vk section
+	turnInfos []turn.Info  // TURN servers handed out for the call
+	accounts  atomic.Int64 // calls opened so far, rotates which account the next one uses
 }
 
 // SetLogger changes the slog logger instance
@@ -73,140 +50,9 @@ func (V *Handler) logger() *slog.Logger {
 	return V.log
 }
 
-// vkParticipant stores one call participant tracked from VK signaling
-type vkParticipant struct {
-	ID         int64  // Participant ID
-	PeerID     string // Peer ID in the call
-	ExternalID string // External user ID
-	Name       string // Display name
-}
-
 // ID returns the unique ID of this handler
 func (V *Handler) ID() string {
 	return "vk"
-}
-
-// GetPeers returns all currently known peers connected to the call
-func (V *Handler) GetPeers() []platform.PeerInfo {
-	V.ensureInit()
-	V.mu.RLock()
-	defer V.mu.RUnlock()
-
-	ids := make([]int64, 0, len(V.participantsByID))
-	for id := range V.participantsByID {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-
-	peers := make([]platform.PeerInfo, 0, len(ids))
-	for _, id := range ids {
-		participant := V.participantsByID[id]
-		if participant == nil {
-			continue
-		}
-		peers = append(peers, platform.PeerInfo{
-			ID:         strconv.FormatInt(participant.ID, 10),
-			PeerID:     participant.PeerID,
-			ExternalID: participant.ExternalID,
-			Name:       participant.Name,
-		})
-	}
-	return peers
-}
-
-// GetRemoteMedia returns the latest parsed remote media description from signaling
-func (V *Handler) GetRemoteMedia() platform.RemoteMediaInfo {
-	V.ensureInit()
-	V.mu.RLock()
-	defer V.mu.RUnlock()
-	return cloneRemoteMediaInfo(V.remoteMedia)
-}
-
-// GetUsersBySourceIDs resolves participant or peer IDs to names when the roster contains them
-func (V *Handler) GetUsersBySourceIDs(sourceIDs []string) (map[string]string, error) {
-	V.ensureInit()
-	result := make(map[string]string, len(sourceIDs))
-
-	V.mu.RLock()
-	externalIDs := make(map[string]struct{})
-	for _, sourceID := range sourceIDs {
-		participant := V.lookupParticipant(sourceID)
-		if participant == nil {
-			continue
-		}
-		if participant.Name != "" {
-			result[sourceID] = participant.Name
-			continue
-		}
-		if participant.ExternalID != "" {
-			externalIDs[participant.ExternalID] = struct{}{}
-			result[sourceID] = participant.ExternalID
-		}
-	}
-	accessToken := V.messagesAccessToken
-	callID := V.callID
-	V.mu.RUnlock()
-
-	if len(externalIDs) == 0 || common.IsNullOrWhiteSpace(accessToken) {
-		return result, nil
-	}
-
-	namesByExternalID, err := V.fetchParticipantNames(context.Background(), callID, accessToken, externalIDs)
-	if err != nil {
-		return result, err
-	}
-
-	V.mu.Lock()
-	for _, participant := range V.participantsByID {
-		if name := namesByExternalID[participant.ExternalID]; name != "" {
-			participant.Name = name
-		}
-	}
-	for _, sourceID := range sourceIDs {
-		if participant := V.lookupParticipant(sourceID); participant != nil && participant.Name != "" {
-			result[sourceID] = participant.Name
-		}
-	}
-	V.mu.Unlock()
-
-	return result, nil
-}
-
-// WatchEvents subscribes to signaling events emitted by the internal signaling loop
-func (V *Handler) WatchEvents(ctx context.Context) <-chan platform.Event {
-	V.ensureInit()
-	out := make(chan platform.Event, 16)
-	sub := make(chan platform.Event, 16)
-
-	V.mu.Lock()
-	id := V.nextSubscriber
-	V.nextSubscriber++
-	V.subscribers[id] = sub
-	V.mu.Unlock()
-
-	go func() {
-		defer close(out)
-		for {
-			select {
-			case <-ctx.Done():
-				V.mu.Lock()
-				delete(V.subscribers, id)
-				V.mu.Unlock()
-				return
-			case event := <-sub:
-				select {
-				case out <- event:
-				case <-ctx.Done():
-					V.mu.Lock()
-					delete(V.subscribers, id)
-					V.mu.Unlock()
-					return
-				}
-			}
-		}
-	}()
-
-	return out
 }
 
 // ensureInit lazily initializes handler internals exactly once
@@ -232,10 +78,6 @@ func (V *Handler) ensureInit() {
 		V.profile = common.RandomBrowserProfile()
 		V.logger().Debug("vk browser profile", "user_agent", V.profile.UserAgent, "sec_ch_ua", V.profile.SecChUa, "sec_ch_ua_platform", V.profile.SecChUaPlatform, "sec_ch_ua_mobile", V.profile.SecChUaMobile)
 
-		V.participantsByID = make(map[int64]*vkParticipant)
-		V.participantByPeer = make(map[string]int64)
-		V.subscribers = make(map[int]chan platform.Event)
-		V.videoTrackSlots = vkVideoTrackSlots
 	})
 }
 
@@ -244,28 +86,4 @@ func (V *Handler) browserProfile() common.BrowserProfile {
 	V.mu.RLock()
 	defer V.mu.RUnlock()
 	return V.profile
-}
-
-// ensureParticipant returns or creates a participant, mu must be held
-func (V *Handler) ensureParticipant(participantID int64) *vkParticipant {
-	if participant := V.participantsByID[participantID]; participant != nil {
-		return participant
-	}
-	participant := &vkParticipant{ID: participantID}
-	V.participantsByID[participantID] = participant
-	return participant
-}
-
-// lookupParticipant finds a participant by peer or participant ID, mu must be held
-func (V *Handler) lookupParticipant(sourceID string) *vkParticipant {
-	if sourceID == "" {
-		return nil
-	}
-	if participantID, ok := V.participantByPeer[sourceID]; ok {
-		return V.participantsByID[participantID]
-	}
-	if parsed, err := strconv.ParseInt(sourceID, 10, 64); err == nil {
-		return V.participantsByID[parsed]
-	}
-	return nil
 }

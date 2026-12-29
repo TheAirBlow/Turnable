@@ -197,8 +197,19 @@ func (c ClientConfig) validateServer(id string, s ClientServer, connType string)
 		return errors.New("at least one platform is required")
 	}
 
-	if err := validateHostPort("gateway", s.Gateway); err != nil {
-		return err
+	needsGateway := false
+	for _, entryID := range s.Platforms.IDs() {
+		entry, _ := s.Platforms.Get(entryID)
+		needs, err := entry.NeedsGateway()
+		if err != nil {
+			return fmt.Errorf("platform %s: %w", entryID, err)
+		}
+		needsGateway = needsGateway || needs
+	}
+	if s.Gateway != "" || needsGateway {
+		if err := validateHostPort("gateway", s.Gateway); err != nil {
+			return err
+		}
 	}
 
 	if err := ValidateRetries(s.Fallback.Retries); err != nil {

@@ -8,6 +8,8 @@ import (
 	"github.com/theairblow/turnable/pkg/config"
 	"github.com/theairblow/turnable/pkg/peer"
 	"github.com/theairblow/turnable/pkg/platform"
+	"github.com/theairblow/turnable/pkg/platform/okcalls"
+	"github.com/theairblow/turnable/pkg/platform/sfu"
 	"github.com/theairblow/turnable/pkg/platform/turn"
 )
 
@@ -25,7 +27,12 @@ const (
 
 // Section represents the vk section of a platform entry
 type Section struct {
-	Type string `json:"type"` // Call mode, turn or sfu
+	Type           string `json:"type"`                       // Call mode, turn or sfu
+	Buffer         string `json:"buffer,omitempty"`           // sfu: join link of the buffer call the server listens in
+	ClientsPerCall int    `json:"clients_per_call,omitempty"` // sfu, server: peers a call holds at once
+	MaxCalls       int    `json:"max_calls,omitempty"`        // sfu, server: calls one client may be assigned
+	Members        int    `json:"members,omitempty"`          // sfu, server: server participants waiting in every call
+	Bandwidth      int    `json:"bandwidth,omitempty"`        // sfu: outbound rate of a call in KiB/s, unlimited when 0
 }
 
 // init registers the vk section
@@ -64,14 +71,14 @@ func (V *Handler) NeedsGateway() bool {
 	return V.section.Type == modeTURN
 }
 
-// Open authorizes with VK using the configured section and returns a session handing out TURN peers
+// Open authorizes with VK using the configured section and returns a session handing out peers
 func (V *Handler) Open(ctx context.Context, req platform.OpenRequest) (platform.Session, error) {
 	V.mu.RLock()
 	section := V.section
 	V.mu.RUnlock()
 
 	if section.Type == modeSFU {
-		return nil, errors.New("vk: sfu mode is not implemented yet")
+		return sfu.Open(ctx, V.backend(section), section.Buffer, req, V.logger())
 	}
 	if req.Gateway == "" {
 		return nil, errors.New("vk: turn mode needs the server's gateway")
@@ -87,10 +94,31 @@ func (V *Handler) Open(ctx context.Context, req platform.OpenRequest) (platform.
 		return nil, errors.New("vk: call returned no turn servers")
 	}
 
-	return turn.NewSession(infos, req.Gateway, req.Cloak, peer.Limits{Bandwidth: turnPeerBandwidth}, turnPeersPerServer, V.logger(), V.Close), nil
+	return turn.NewSession(infos, req.Gateway, req.Cloak, peer.Limits{Bandwidth: turnPeerBandwidth}, turnPeersPerServer, V.logger(), nil), nil
 }
 
-// PeerMTU returns the payload of a peer relayed through VK's TURN servers
+// Serve joins the buffer call and waits for clients, only the sfu mode listens
+func (V *Handler) Serve(ctx context.Context) (platform.Listener, error) {
+	V.mu.RLock()
+	section := V.section
+	V.mu.RUnlock()
+	if section.Type != modeSFU {
+		return nil, nil
+	}
+	return sfu.Serve(ctx, V.backend(section), sfu.ServerConfig{
+		Buffer:         section.Buffer,
+		ClientsPerCall: section.ClientsPerCall,
+		MaxCalls:       section.MaxCalls,
+		Members:        section.Members,
+	}, V.logger())
+}
+
+// PeerMTU returns the payload of a peer relayed through VK
 func (V *Handler) PeerMTU(linkMTU int) int {
+	V.mu.RLock()
+	defer V.mu.RUnlock()
+	if V.section.Type == modeSFU {
+		return sfu.PeerMTU(okcalls.MTU)
+	}
 	return turn.PeerMTU(linkMTU, false, true)
 }

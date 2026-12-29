@@ -594,6 +594,12 @@ func configurePlatform(r *bufio.Reader, index int) (string, config.PlatformEntry
 	section := map[string]any{
 		"type": promptChoice(r, "Call mode", []string{"turn", "sfu"}, "turn"),
 	}
+	if section["type"] == "sfu" {
+		if buffer := prompt(r, "Buffer call join link (empty starts a new call)", ""); buffer != "" {
+			section["buffer"] = buffer
+		}
+		section["clients_per_call"] = promptInt(r, "Peers one call holds", 1)
+	}
 
 	entry := config.PlatformEntry{
 		Platform: platformID,
@@ -646,7 +652,19 @@ func configureRelayServer(r *bufio.Reader, providerIDs []string, index int) (str
 	pubKey := base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes())
 
 	fmt.Println()
-	gateway := promptHost(r, "Server public IP or hostname (gateway)")
+	needsGateway := false
+	for _, id := range entries.IDs() {
+		entry, _ := entries.Get(id)
+		needs, err := entry.NeedsGateway()
+		if err != nil {
+			return "", nil, fmt.Errorf("platform %s: %w", id, err)
+		}
+		needsGateway = needsGateway || needs
+	}
+	gateway := ""
+	if needsGateway {
+		gateway = promptHost(r, "Server public IP or hostname (gateway)")
+	}
 	listenPort := promptPort(r, "Server UDP listen port", 56000)
 	listenAddr := net.JoinHostPort("0.0.0.0", strconv.Itoa(listenPort))
 

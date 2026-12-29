@@ -5,13 +5,13 @@
 | `relay`  | TURN   | Tunnels through the platform's TURN servers to a Turnable server. Default. |
 | `direct` | Direct | Tunnels to a UDP destination, with no server. Not recommended. |
 
-SFU mode is not implemented yet. `type: sfu` in a platform section parses, but connecting fails.
+`type: sfu` in a platform section tunnels through the platform's SFU instead, see the [VK](platforms/VK.md#sfu-mode) and [VK Teams](platforms/VKTEAMS.md#sfu-mode) guides.
 
 ## Recommended Setup
 | Setting    | Value                                              |
 |------------|----------------------------------------------------|
 | Platform   | VK Teams, or VK if you have accounts.              |
-| Connection | TURN mode, the only working type.                  |
+| Connection | TURN mode, the proven one. SFU mode is new.        |
 | Cloak      | `srtp`, so peers look like WebRTC video.           |
 | Peers      | 10-20 per session, set with `turn.peers`.          |
 
@@ -73,8 +73,10 @@ It prints each layer's overhead, the largest datagram that fits, and the WireGua
 ## Session Recovery
 When every peer connection of a relay session dies, the server keeps the session and its open TCP and UDP connections for the server's `grace` time (default 1 minute). The client keeps its side. After 15 seconds without a peer the client authorizes with the platform again and rejoins the same session with a new peer, proving it holds the session's secret over its own encrypted channel. Local connections carry on where they stopped, and data written in the meantime waits in the send buffers. A secondary peer can rejoin at any point during the grace time. If the server no longer holds the session (the grace time ran out or it restarted), it says so at once, and the client starts a new session and open connections are closed.
 
+When a TURN server rejects the credentials, for example with `Allocation Quota Reached`, the client authorizes again and new peers use the fresh ones. The session and its connections stay up. This happens at most once every 5 minutes.
+
 ## Signaling-Only Platforms
-A platform entry with `signaling_only` set never carries traffic. When another platform cannot finish its own signaling (for example, it needs a call made for this user), the client relays that platform's handshake to the server through another entry of the same server, then connects through the original platform with the server's answer. Any other entry can carry the handshake. The client tries `signaling_only` entries first, then the rest, each group by `priority` with ties shuffled when `fallback.randomize_order` is set. No platform needs this yet.
+A platform entry with `signaling_only` set never carries traffic. When another platform cannot finish its own signaling (for example, it needs a call made for this user), the client relays that platform's handshake to the server through another entry of the same server, then connects through the original platform with the server's answer. Any other entry can carry the handshake. The client tries `signaling_only` entries first, then the rest, each group by `priority` with ties shuffled when `fallback.randomize_order` is set. SFU platforms use it when their buffer call is out of reach.
 
 ## Config Updates
 Along with its authorization, a relay client sends the server a hash of its server entry and routes. When the hash differs from what the server would generate for that user, the server sends the updated config over the control channel right after the handshake, and sends another whenever the user's config changes while they are connected (the server checks every 15 seconds). The client applies it at once: platform, gateway and cloak changes take effect from the next reconnect or platform switch, while a route whose socket or port hint changed gets its local listener reopened, on the address `listen` gave for it. Routes that are gone or that the user lost are left out of the update, and connections to them are refused. In service mode the instance's stored config is overwritten too, in the form it was given (`turnable://` URL or JSON), so it stays current even when the [subscription](SUBSCRIPTIONS.md) URL is unreachable, and an `UPDATED` event follows. The set of routes never changes this way, and servers without this feature are simply not synced.

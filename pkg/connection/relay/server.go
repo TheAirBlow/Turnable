@@ -35,6 +35,7 @@ type Handler struct {
 	hub          *signal.Hub          // sessions built from the peers
 	clients      chan connection.ServerClient
 	stop         context.CancelFunc
+	listeners    map[string]platform.Listener     // platform entries receiving peers through their own platform
 	sessMu       sync.Mutex                       // guards sessions
 	sessions     map[*signal.Session]*sessionInfo // authorized data sessions that are still open
 
@@ -100,6 +101,12 @@ func (D *Handler) Start(serverID string, cfg *config.ServerConfig, provider prov
 	D.sessions = map[*signal.Session]*sessionInfo{}
 	D.sessMu.Unlock()
 
+	if err := D.listen(ctx); err != nil {
+		cancel()
+		D.running.Store(false)
+		return errors.Join(err, hub.Close(), D.peers.Close())
+	}
+
 	go D.servePeers(ctx)
 	go D.serveSessions(ctx)
 	D.logger().Info("relay server listening", "listen_addr", cfg.ListenAddr, "gateway", cfg.Gateway, "grace", grace)
@@ -112,7 +119,11 @@ func (D *Handler) Stop() error {
 		return errors.New("not running")
 	}
 	D.stop()
-	return errors.Join(D.hub.Close(), D.peers.Close())
+	errs := []error{D.hub.Close(), D.peers.Close()}
+	for _, l := range D.listeners {
+		errs = append(errs, l.Close())
+	}
+	return errors.Join(errs...)
 }
 
 // AcceptClients emits a ServerClient for every stream opened by an authorized client
@@ -123,23 +134,65 @@ func (D *Handler) AcceptClients(ctx context.Context) (<-chan connection.ServerCl
 	return D.clients, nil
 }
 
-// servePeers uncloaks incoming peers and hands them to the signaling hub
+// listen starts the platforms of the config that receive peers through the platform itself
+func (D *Handler) listen(ctx context.Context) error {
+	D.listeners = map[string]platform.Listener{}
+	for _, id := range D.serverConfig.Platforms.IDs() {
+		entry, _ := D.serverConfig.Platforms.Get(id)
+		handler, err := platform.NewHandler(entry)
+		if err != nil {
+			return err
+		}
+		handler.SetLogger(D.logger())
+		server, ok := handler.(platform.Server)
+		if !ok {
+			continue
+		}
+		l, err := server.Serve(ctx)
+		if err != nil {
+			return fmt.Errorf("platform %s: %w", id, err)
+		}
+		if l == nil {
+			continue
+		}
+		D.listeners[id] = l
+		go D.serveListener(ctx, l)
+	}
+	return nil
+}
+
+// serveListener hands every peer a platform receives to the signaling hub
+func (D *Handler) serveListener(ctx context.Context, l platform.Listener) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case p := <-l.Accept():
+			go D.serveRaw(ctx, p)
+		}
+	}
+}
+
+// servePeers uncloaks incoming gateway peers and hands them to the signaling hub
 func (D *Handler) servePeers(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case p := <-D.peers.Accept():
-			go func() {
-				cloaked, err := platform.Cloak(ctx, D.serverConfig.Cloak, cloak.Server, p)
-				if err != nil {
-					D.logger().Warn("failed to apply cloak", "addr", p.RemoteAddr(), "error", err)
-					return
-				}
-				D.hub.Serve(cloaked)
-			}()
+			go D.serveRaw(ctx, p)
 		}
 	}
+}
+
+// serveRaw uncloaks a peer and hands it to the signaling hub
+func (D *Handler) serveRaw(ctx context.Context, p peer.Peer) {
+	cloaked, err := platform.Cloak(ctx, D.serverConfig.Cloak, cloak.Server, p)
+	if err != nil {
+		D.logger().Warn("failed to apply cloak", "addr", p.RemoteAddr(), "error", err)
+		return
+	}
+	D.hub.Serve(cloaked)
 }
 
 // serveSessions starts a transport on every authorized data session
@@ -274,6 +327,9 @@ func (D *Handler) relayExternalSignaling(user *providers.User, body []byte) ([]b
 	entry, err := D.accessibleEntry(user, req.Platform)
 	if err != nil {
 		return nil, err
+	}
+	if l := D.listeners[req.Platform]; l != nil {
+		return l.HandleExternalSignaling(context.Background(), req.Request)
 	}
 	handler, err := platform.NewHandler(entry)
 	if err != nil {
