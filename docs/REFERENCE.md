@@ -73,6 +73,8 @@ It prints each layer's overhead, the largest datagram that fits, and the WireGua
 ## Session Recovery
 When every peer connection of a relay session dies, the server keeps the session and its open TCP and UDP connections for the server's `grace` time (default 1 minute). The client keeps its side. After 15 seconds without a peer the client authorizes with the platform again and rejoins the same session with a new peer, proving it holds the session's secret over its own encrypted channel. Local connections carry on where they stopped, and data written in the meantime waits in the send buffers. A secondary peer can rejoin at any point during the grace time. If the server no longer holds the session (the grace time ran out or it restarted), it says so at once, and the client starts a new session and open connections are closed.
 
+When a TURN server rejects the credentials, for example with `Allocation Quota Reached`, the client authorizes again and new peers use the fresh ones. The session and its connections stay up. This happens at most once every 5 minutes.
+
 ## Signaling-Only Platforms
 A platform entry with `signaling_only` set never carries traffic. When another platform cannot finish its own signaling (for example, it needs a call made for this user), the client relays that platform's handshake to the server through another entry of the same server, then connects through the original platform with the server's answer. Any other entry can carry the handshake. The client tries `signaling_only` entries first, then the rest, each group by `priority` with ties shuffled when `fallback.randomize_order` is set. No platform needs this yet.
 

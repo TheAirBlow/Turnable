@@ -15,6 +15,7 @@ import (
 	"github.com/theairblow/turnable/pkg/connection"
 	"github.com/theairblow/turnable/pkg/peer"
 	"github.com/theairblow/turnable/pkg/platform"
+	"github.com/theairblow/turnable/pkg/platform/turn"
 	"github.com/theairblow/turnable/pkg/signal"
 	"github.com/theairblow/turnable/pkg/transport"
 )
@@ -25,6 +26,7 @@ const (
 	peerReportEvery  = 5 * time.Second  // how often changes in the peer count are reported
 	peerCheckEvery   = time.Second      // how often the peer count is topped up
 	peerRetryBackoff = 3 * time.Second  // pause after a failed peer dial
+	credRenewEvery   = 5 * time.Minute  // least time between renewals of rejected TURN credentials
 )
 
 // NoPathsTimeout is how long a session may stay without paths before the client reconnects
@@ -40,6 +42,9 @@ type clientSession struct {
 	pending atomic.Int32 // peers being dialed or joined
 	retryAt atomic.Int64 // unix nanos before which no new peer is dialed
 	emptyAt atomic.Int64 // unix nanos since which the session has no paths, 0 while it has some
+
+	rejected  atomic.Bool // the platform's credentials were rejected and need renewing
+	renewedAt time.Time   // last credential renewal, owned by maintainPeers
 
 	platMu   sync.RWMutex
 	platform platform.Session // source of new peers, replaced when the session resumes
@@ -141,7 +146,7 @@ func (D *Handler) connectSession() error {
 	dials := dialPeers(ctx, plat, want)
 
 	// The first peer to come up, cloak included, becomes the primary
-	p, err := firstPeer(dials, want)
+	p, rest, err := firstPeer(dials, want)
 	if err != nil {
 		cancel()
 		_ = plat.Close()
@@ -161,19 +166,19 @@ func (D *Handler) connectSession() error {
 	sess, err := D.handshake(ctx, p, target.Server.PubKey, auth)
 	if err != nil {
 		cancel()
-		closeDials(dials, want-1)
+		closeDials(dials, rest)
 		_ = plat.Close()
 		return err
 	}
 
 	cs := &clientSession{platform: plat, session: sess, tr: transport.New(sess, D.logger()), ctx: ctx, cancel: cancel, want: want}
-	cs.pending.Store(int32(want - 1))
+	cs.pending.Store(int32(rest))
 	c.mu.Lock()
 	c.session = cs
 	c.mu.Unlock()
 
 	// The rest wait for the primary, then join concurrently as they come up
-	go D.joinDialed(ctx, cs, dials, want-1)
+	go D.joinDialed(ctx, cs, dials, rest)
 	go D.maintainPeers(ctx, cs, target)
 	if target.Updated != nil {
 		go D.syncConfig(ctx, cs, target)
@@ -238,18 +243,17 @@ func dialPeers(ctx context.Context, plat platform.Session, n int) <-chan dialRes
 	return out
 }
 
-// firstPeer returns the first peer that dialed successfully, or the last error when all n failed
-func firstPeer(dials <-chan dialResult, n int) (peer.Peer, error) {
+// firstPeer returns the first peer that dialed successfully and how many outcomes are still to come, or the last error when all n failed
+func firstPeer(dials <-chan dialResult, n int) (peer.Peer, int, error) {
 	var err error
 	for i := 0; i < n; i++ {
 		r := <-dials
 		if r.err == nil {
-			// the remaining n-i-1 outcomes stay on the channel for the secondaries
-			return r.peer, nil
+			return r.peer, n - i - 1, nil
 		}
 		err = fmt.Errorf("dial primary peer: %w", r.err)
 	}
-	return nil, err
+	return nil, 0, err
 }
 
 // closeDials closes the peers of the next n outcomes, for a session that never came up
@@ -270,7 +274,7 @@ func (D *Handler) joinDialed(ctx context.Context, cs *clientSession, dials <-cha
 	for range n {
 		r := <-dials
 		if r.err != nil {
-			cs.failed()
+			cs.failed(r.err)
 			cs.pending.Add(-1)
 			if ctx.Err() == nil {
 				D.logger().Warn("failed to add peer", "error", r.err)
@@ -282,15 +286,18 @@ func (D *Handler) joinDialed(ctx context.Context, cs *clientSession, dials <-cha
 			defer wg.Done()
 			defer cs.pending.Add(-1)
 			if err := D.join(ctx, cs, r.peer); err != nil && ctx.Err() == nil {
-				cs.failed()
+				cs.failed(err)
 				D.logger().Warn("failed to add peer", "error", err)
 			}
 		}()
 	}
 }
 
-// failed pauses new peer dials for a while
-func (c *clientSession) failed() {
+// failed pauses new peer dials for a while and notes rejected credentials
+func (c *clientSession) failed(err error) {
+	if errors.Is(err, turn.ErrRejected) {
+		c.rejected.Store(true)
+	}
 	c.retryAt.Store(time.Now().Add(peerRetryBackoff).UnixNano())
 }
 
@@ -436,6 +443,12 @@ func (D *Handler) maintainPeers(ctx context.Context, cs *clientSession, target *
 			cs.emptyAt.Store(0)
 		}
 
+		if cs.rejected.Load() && time.Since(cs.renewedAt) >= credRenewEvery {
+			cs.rejected.Store(false)
+			cs.renewedAt = time.Now()
+			go D.renewPlatform(ctx, cs, target)
+		}
+
 		if time.Now().UnixNano() < cs.retryAt.Load() {
 			continue
 		}
@@ -444,12 +457,30 @@ func (D *Handler) maintainPeers(ctx context.Context, cs *clientSession, target *
 			go func() {
 				defer cs.pending.Add(-1)
 				if err := D.joinPeer(ctx, cs); err != nil && ctx.Err() == nil {
-					cs.failed()
+					cs.failed(err)
 					D.logger().Warn("failed to add peer", "error", err)
 				}
 			}()
 		}
 	}
+}
+
+// renewPlatform authorizes again so new peers use fresh credentials, keeping the session and its peers
+func (D *Handler) renewPlatform(ctx context.Context, cs *clientSession, target *config.ClientTarget) {
+	D.logger().Info("turn credentials rejected, authorizing again")
+	plat, err := D.openPlatform(ctx, target)
+	if err != nil {
+		if ctx.Err() == nil {
+			D.logger().Warn("failed to renew turn credentials", "error", err)
+		}
+		return
+	}
+	if ctx.Err() != nil {
+		_ = plat.Close()
+		return
+	}
+	cs.swapPlatform(plat)
+	cs.retryAt.Store(0)
 }
 
 // reportPeers logs changes in the active peer count every peerReportEvery, or at once when it is full again or dropped by a quarter of the wanted peers or more
